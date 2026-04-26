@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Launch llama.cpp server via podman with per-model config from YAML."""
+"""Launch llama.cpp server via podman, docker, or native binary."""
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 
@@ -16,7 +17,9 @@ _FALLBACK_DEFAULTS = {
     "port": 8001,
     "container_name": "llamacpp",
     "image": "ghcr.io/ggml-org/llama.cpp:server-cuda13",
-    "host_model_path": "models",
+    "host_model_path": "",
+    "runner": "native",
+    "llama_server_path": "",
 }
 
 
@@ -39,21 +42,8 @@ def list_models(config):
     print(f"Usage: {os.path.basename(sys.argv[0])} <label>")
 
 
-def run_llama_server(config, defaults, label):
-    models = {m["label"]: m for m in config["models"]}
-    if label not in models:
-        print(f"Error: Unknown model label '{label}'.")
-        print("Available labels:")
-        for m in config["models"]:
-            print(f"  {m['label']}")
-        sys.exit(1)
-
-    entry = models[label]
-    model_file = entry["model"]
-    params = entry.get("params", "").split()
-
-    port = defaults["port"]
-    cmd = [
+def build_podman_cmd(defaults, model_file, port):
+    return [
         "podman", "run",
         "--name", defaults["container_name"],
         "-p", f"{port}:{port}",
@@ -65,19 +55,83 @@ def run_llama_server(config, defaults, label):
         "--port", str(port),
         "-m", f'{defaults["model_dir"]}/{model_file}',
         "--host", "0.0.0.0",
-    ] + params
+    ]
+
+
+def build_docker_cmd(defaults, model_file, port):
+    return [
+        "docker", "run",
+        "--name", defaults["container_name"],
+        "-p", f"{port}:{port}",
+        "--rm",
+        "--pull=always",
+        "-v", f'{defaults["host_model_path"]}:{defaults["model_dir"]}',
+        "--gpus", "all",
+        defaults["image"],
+        "--port", str(port),
+        "-m", f'{defaults["model_dir"]}/{model_file}',
+        "--host", "0.0.0.0",
+    ]
+
+
+def build_native_cmd(defaults, model_file, port):
+    bin_path = shutil.which(defaults["llama_server_path"])
+    if not bin_path:
+        print(f"Error: llama-server binary '{defaults['llama_server_path']}' not found in PATH.")
+        sys.exit(1)
+    model_path = os.path.join(defaults["host_model_path"], model_file)
+    return [
+        bin_path,
+        "--port", str(port),
+        "-m", model_path,
+        "--host", "0.0.0.0",
+    ]
+
+
+def run_llama_server(config, defaults, label):
+    runner = defaults["runner"]
+    if runner not in ("podman", "docker", "native"):
+        print(f"Error: Unknown runner '{runner}'. Must be podman, docker, or native.")
+        sys.exit(1)
+
+    models = {m["label"]: m for m in config["models"]}
+    if label not in models:
+        print(f"Error: Unknown model label '{label}'.")
+        print("Available labels:")
+        for m in config["models"]:
+            print(f"  {m['label']}")
+        sys.exit(1)
+
+    entry = models[label]
+    model_file = entry["model"]
+    params = entry.get("params", "").split()
+    port = defaults["port"]
+
+    if runner == "podman":
+        cmd = build_podman_cmd(defaults, model_file, port)
+    elif runner == "docker":
+        cmd = build_docker_cmd(defaults, model_file, port)
+    else:
+        cmd = build_native_cmd(defaults, model_file, port)
+
+    cmd.extend(params)
 
     print(f"🚀 Launching [{label}] {model_file} with its optimized parameters...")
     subprocess.run(cmd, check=True)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Launch llama.cpp server via podman.")
+    parser = argparse.ArgumentParser(description="Launch llama.cpp server.")
     parser.add_argument("label", nargs="?", help="Model label from config.yaml")
+    parser.add_argument("--mode", choices=["podman", "docker", "native"],
+                        help="Override runner from config (podman|docker|native)")
     args = parser.parse_args()
 
     config = load_config()
     defaults = resolve_defaults(config)
+
+    if args.mode:
+        defaults["runner"] = args.mode
 
     if not args.label:
         list_models(config)
