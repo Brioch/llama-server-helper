@@ -38,14 +38,20 @@ defaults:
 
 Each model has a label, the `.gguf` filename, and its params string. Multiple labels can point to the same model file with different parameters.
 
+### Hugging Face Descriptions
+
+Add an `hf_repo` field to fetch model descriptions from Hugging Face. When visiting the web UI, descriptions are fetched once and saved back to `config.yaml` — no need to re-fetch.
+
 ```yaml
 models:
   - label: qwen-reasoning
     model: Qwen3.6-27B-IQ4_NL.gguf
+    hf_repo: Qwen/Qwen3.6-27B
     params: "--jinja -fit on --ctx-size 150000 --reasoning on ..."
 
   - label: qwen-chat
     model: Qwen3.6-27B-IQ4_NL.gguf
+    hf_repo: Qwen/Qwen3.6-27B
     params: "--jinja -fit on --ctx-size 150000 --reasoning off ..."
 ```
 
@@ -59,7 +65,18 @@ models:
 
 Override at runtime with `--mode podman|docker|native`.
 
+## Web UI
+
+A lightweight web interface is included for managing models via browser:
+
+```bash
+./webui.py
+```
+
+Then open http://localhost:5000. The UI shows all configured models with their descriptions and parameters, with Start/Stop buttons to manage the server.
+
 ## Requirements
 
 - Python 3 with PyYAML (`pip install pyyaml`)
 - Podman / Docker / llama-server binary (depending on runner)
+- Flask (`pip install flask`) for the web UI

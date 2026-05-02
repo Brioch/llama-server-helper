@@ -1,0 +1,10 @@
+[project]
+name = "llama-server-helper"
+version = "1.0.0"
+description = "Launch llama.cpp server with per-model configurations via podman, docker, or native binary."
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "flask>=3.1.0",
+    "pyyaml>=6.0.3",
+]

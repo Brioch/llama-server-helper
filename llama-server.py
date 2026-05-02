@@ -2,6 +2,7 @@
 """Launch llama.cpp server via podman, docker, or native binary."""
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -40,6 +41,24 @@ def list_models(config):
         print(f'  {m["label"]:<20} → {m["model"]}')
     print()
     print(f"Usage: {os.path.basename(sys.argv[0])} <label>")
+
+
+def json_models(config):
+    models = []
+    for m in config.get("models", []):
+        models.append({
+            "label": m["label"],
+            "model": m["model"],
+            "description": m.get("description", ""),
+            "hf_repo": m.get("hf_repo", ""),
+            "params": m.get("params", ""),
+        })
+    defaults = resolve_defaults(config)
+    result = {
+        "models": models,
+        "defaults": defaults,
+    }
+    print(json.dumps(result))
 
 
 def build_podman_cmd(defaults, model_file, port):
@@ -125,6 +144,8 @@ def main():
     parser.add_argument("label", nargs="?", help="Model label from config.yaml")
     parser.add_argument("--mode", choices=["podman", "docker", "native"],
                         help="Override runner from config (podman|docker|native)")
+    parser.add_argument("--json", action="store_true", dest="json_output",
+                        help="Output models list as JSON")
     args = parser.parse_args()
 
     config = load_config()
@@ -132,6 +153,10 @@ def main():
 
     if args.mode:
         defaults["runner"] = args.mode
+
+    if args.json_output:
+        json_models(config)
+        sys.exit(0)
 
     if not args.label:
         list_models(config)
