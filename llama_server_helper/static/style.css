@@ -16,6 +16,8 @@ nav a { color: var(--text-dim); font-size: 0.9rem; }
 nav a:hover { color: var(--text); }
 #status-badge { padding: 0.3rem 0.75rem; border-radius: 999px; font-size: 0.8rem; font-weight: 500; border: 1px solid var(--border); color: var(--text-dim); }
 #status-badge.on { border-color: var(--success); color: var(--success); background: var(--success-bg); }
+#status-badge a { color: inherit; }
+#status-badge a:hover { text-decoration: underline; }
 main { max-width: 960px; margin: 0 auto; padding: 2rem 1rem; }
 h2 { font-size: 1.1rem; margin-bottom: 0.5rem; }
 .dim { color: var(--text-dim); font-size: 0.85rem; margin-bottom: 1rem; }

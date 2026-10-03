@@ -24,9 +24,16 @@ function applyStatus(data) {
   const byLabel = Object.fromEntries(data.instances.map(i => [i.label, i]));
   const exited = Object.fromEntries((data.exited || []).map(e => [e.label, e]));
   const badge = document.getElementById('status-badge');
-  const names = data.instances.map(i => `${i.label}:${i.port} ${i.state}`);
-  badge.textContent = names.length ? names.join(' · ') : 'Idle';
-  badge.classList.toggle('on', names.length > 0);
+  badge.replaceChildren(...data.instances.flatMap((i, n) => {
+    const base = `http://${location.hostname}:${i.port}`;
+    const props = {textContent: `${i.label} · ${i.state}`, title: `API: ${base}/v1`};
+    const item = i.state === 'running'
+      ? el('a', {...props, href: base + '/', target: '_blank', rel: 'noopener', title: `Click to open llama-ui · API: ${base}/v1`})
+      : el('span', props);
+    return n ? [', ', item] : [item];
+  }));
+  if (!data.instances.length) badge.textContent = 'Idle';
+  badge.classList.toggle('on', data.instances.length > 0);
   document.querySelectorAll('.model-card').forEach(card => {
     const label = card.dataset.label;
     const inst = byLabel[label];
