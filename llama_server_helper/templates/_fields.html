@@ -1,0 +1,19 @@
+<div class="grid">
+{% for name, (flag, kind) in fields.items() %}
+  {% set hint = hints.get(name) %}
+  <label>{{ name }} <small>{{ flag }}</small>
+  {% if kind == 'bool' %}
+    <select name="{{ name }}"><option value="">inherit{% if hint is not none %} ({{ hint }}){% endif %}</option><option value="true" {{ 'selected' if form.get(name) == 'true' }}>yes</option><option value="false" {{ 'selected' if form.get(name) == 'false' }}>no</option></select>
+  {% elif kind == 'tristate' %}
+    <select name="{{ name }}"><option value="">inherit{% if hint is not none %} ({{ hint }}){% endif %}</option>{% for o in ['on', 'off', 'auto'] %}<option {{ 'selected' if form.get(name) == o }}>{{ o }}</option>{% endfor %}</select>
+  {% elif kind == 'int' %}
+    <input name="{{ name }}" type="number" step="1" value="{{ form.get(name, '') }}" placeholder="{{ hint if hint is not none else '' }}">
+  {% elif kind == 'float' %}
+    <input name="{{ name }}" type="number" step="any" value="{{ form.get(name, '') }}" placeholder="{{ hint if hint is not none else '' }}">
+  {% else %}
+    <input name="{{ name }}" value="{{ form.get(name, '') }}" placeholder="{{ hint if hint is not none else '' }}">
+  {% endif %}
+  </label>
+{% endfor %}
+</div>
+<label>Extra args <input name="extra_args" value="{{ form.get('extra_args', '') }}" placeholder="{{ hints.get('extra_args', '--cache-ram 4096 -fit on') }}"></label>

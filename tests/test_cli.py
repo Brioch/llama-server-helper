@@ -52,6 +52,8 @@ def test_add_rm(env, capsys):
     assert main(["add", "nope.gguf"]) == 0
     assert "warning" in capsys.readouterr().err
     assert main(["rm", "nope"]) == 0 and main(["rm", "a"]) == 1
+    assert main(["rm", "bee", "--purge"]) == 0
+    assert "b.gguf" in capsys.readouterr().out and not (env.models_dir / "b.gguf").exists()
 
 
 def test_start_status_stop(env, capsys):
@@ -86,3 +88,14 @@ def test_config_show_and_runner_override(env, capsys):
 def test_bad_runner_choice(env):
     with pytest.raises(SystemExit):
         main(["--runner", "nope", "list"])
+
+
+def test_defaults_set_show(env, capsys):
+    assert main(["defaults", "set", "--ctx-size", "16", "--jinja"]) == 0
+    assert main(["defaults", "set", "--threads", "4", "--unset", "jinja"]) == 0
+    assert yaml.safe_load((env.config_dir / "model_defaults.yaml").read_text()) == {"ctx_size": 16, "threads": 4}
+    capsys.readouterr()
+    assert main(["defaults", "show"]) == 0
+    assert json.loads(capsys.readouterr().out)["effective"] == {"ctx_size": 16, "threads": 4}
+    assert main(["defaults", "set", "--unset", "ctx_size", "--unset", "threads"]) == 0
+    assert not (env.config_dir / "model_defaults.yaml").exists()

@@ -11,9 +11,14 @@
 </div>
 {% else %}
 <form method="post" class="card form">
-  <label>Repo id <input name="repo_id" required value="{{ form.get('repo_id', '') }}" placeholder="unsloth/Qwen3-8B-GGUF"></label>
-  <label>Filename <input name="filename" required value="{{ form.get('filename', '') }}" placeholder="Qwen3-8B-Q4_K_M.gguf"></label>
+  <label>Repo id
+    <span class="row"><input name="repo_id" id="repo-id" required value="{{ form.get('repo_id', '') }}" placeholder="unsloth/Qwen3-8B-GGUF">
+    <button class="btn btn-ghost" type="button" id="list-files">List files</button></span>
+  </label>
+  <label id="pick-label" hidden>Pick a file <select id="file-pick"></select></label>
+  <label>Filename <input name="filename" id="filename" required value="{{ form.get('filename', '') }}" placeholder="Qwen3-8B-Q4_K_M.gguf (sharded: any shard name downloads them all)"></label>
   <label>Label <input name="label" value="{{ form.get('label', '') }}" placeholder="default: from filename"></label>
+  {% if form.get('label') %}<p class="dim">An entry for this label already exists; the download will refresh it with the same label.</p>{% endif %}
   <button class="btn btn-start" type="submit">Download</button>
 </form>
 {% endif %}

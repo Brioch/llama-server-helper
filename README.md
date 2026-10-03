@@ -48,7 +48,9 @@ model_defaults:                # inherited by every model
 models: []                     # optional inline entries
 ```
 
-The tool never rewrites `config.yaml`. Everything it writes goes to `models.d/<label>.yaml` next to it.
+The tool never rewrites `config.yaml`. It writes `models.d/<label>.yaml` (one per model) and
+`model_defaults.yaml` (overrides for the `model_defaults` block, edited from the UI or with
+`llama-helper defaults set`), both next to it.
 
 ### Where models come from
 
@@ -105,11 +107,12 @@ llama-helper [--config PATH] [--runner native|docker|podman] COMMAND
   list    [--json]
   start   LABEL [--port N] [--no-wait] [--foreground]
   stop    [LABEL] [--timeout S]
-  status  [--json]
+  status  [--json] [--clear]
   logs    LABEL [-n N] [-f]
   add     FILE [--label L] [--force] [--<field> V ...] [--extra-args "..."]
-  rm      LABEL
+  rm      LABEL [--purge]                       --purge also deletes the .gguf (all shards) if unused elsewhere
   pull    REPO_ID FILENAME [--label L] [--<field> V ...]
+  defaults show | set [--<field> V ...] [--unset FIELD]
   migrate [--write] [--all]
   config  path | show
   web     [--host H] [--port N]
@@ -120,8 +123,12 @@ and waits until `/health` answers. State lives in `instances/<label>.json` next 
 CLI and the web UI always agree, even after restarting either. One instance per port; a model with
 its own `port:` can run alongside another.
 
+A model that exits before becoming healthy stays listed by `status` (and on its card in the web
+UI) with its last log lines until it is started again or cleared with `status --clear`.
+
 `pull` downloads with `huggingface_hub` (resume and `HF_TOKEN` supported) into `models_dir` and
-registers the file.
+registers the file. Naming any shard of a sharded model (`...-00001-of-00003.gguf`) downloads all
+shards and registers the first.
 
 ## Runners
 
@@ -135,8 +142,12 @@ Override per invocation with `--runner`. `start --foreground` runs attached with
 
 ## Web UI
 
-`llama-helper web` serves a page listing every model with its parameters, Start/Stop/Logs buttons,
-an Add form (with a picker of discovered files) and a Pull-from-Hugging-Face page with progress.
+`llama-helper web` serves a page listing every model with its parameters and Start / Stop / Logs /
+Command / Edit / Delete buttons. A running model shows a link to llama-server's own UI and its
+OpenAI-compatible base URL; a crashed one shows its log tail. Other pages: Add (with a picker of
+discovered files), Pull from Hugging Face (lists the repo's GGUF files, shows progress) and
+Defaults (edits `model_defaults.yaml`). Models whose `.gguf` is missing are listed at the bottom
+instead of as cards.
 
 ## Upgrading from the v1 config
 

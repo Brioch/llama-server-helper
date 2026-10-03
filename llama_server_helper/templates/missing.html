@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Models without a file</h2>
+<p class="dim">Configured, but the .gguf is not in <code>{{ cfg.settings.models_dir }}</code>. They are hidden from the main page.</p>
+{% if missing %}
+<table class="table">
+  <thead><tr><th>Label</th><th>File</th><th>Source</th><th>Parameters</th><th></th></tr></thead>
+  <tbody>
+  {% for m in missing %}
+    <tr>
+      <td><strong>{{ m.label }}</strong>{% if m.description %}<div class="dim">{{ m.description }}</div>{% endif %}</td>
+      <td><code>{{ m.file }}</code>{% if m.hf_repo %}<div><a href="https://huggingface.co/{{ m.hf_repo }}" target="_blank" rel="noopener">{{ m.hf_repo }}</a></div>{% endif %}</td>
+      <td><span class="badge source">{{ m.source }}</span></td>
+      <td class="chips">{% for k, v in m.params().items() %}<span class="chip">{{ k }}={{ v }}</span>{% endfor %}</td>
+      <td class="actions">
+        {% if m.hf_repo %}<a class="btn btn-ghost" href="{{ url_for('pull', repo_id=m.hf_repo, filename=m.file, label=m.label) }}">Pull again</a>{% endif %}
+        {% if m.source != cfg.path.name %}<a class="btn btn-ghost" href="{{ url_for('edit', label=m.label) }}">Edit</a>{% endif %}
+        {% if m.source.startswith('models.d/') %}<button class="btn btn-ghost danger" data-action="delete" data-label="{{ m.label }}">Delete</button>{% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="dim">Nothing here: every configured model has its file.</p>
+{% endif %}
+{% endblock %}

@@ -38,6 +38,8 @@ class Status:
     instance: Instance
     state: str  # starting | running | dead
     health: str  # ok | loading | down
+    exited_at: str = ""
+    log_tail: str = ""
 
 
 def instances_dir() -> Path:
@@ -52,6 +54,41 @@ def _state_path(label: str) -> Path:
     return instances_dir() / f"{label}.json"
 
 
+def _exited_path(label: str) -> Path:
+    return instances_dir() / f"{label}.exited.json"
+
+
+def _mark_exited(inst: Instance) -> None:
+    """Replace the state file by an 'exited' marker holding the log tail, until dismissed or restarted."""
+    _state_path(inst.label).unlink(missing_ok=True)
+    data = {"instance": asdict(inst), "exited_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "log_tail": tail_log(inst.label, 30)}
+    _exited_path(inst.label).write_text(json.dumps(data))
+
+
+def list_exited() -> list[Status]:
+    if not instances_dir().is_dir():
+        return []
+    out = []
+    for p in sorted(instances_dir().glob("*.exited.json")):
+        try:
+            d = json.loads(p.read_text())
+            out.append(Status(Instance(**d["instance"]), "dead", "down", d["exited_at"], d["log_tail"]))
+        except (ValueError, TypeError, KeyError):
+            p.unlink(missing_ok=True)
+    return out
+
+
+def dismiss(label: str | None = None) -> list[str]:
+    """Forget exited markers; all of them when label is None. Returns the labels cleared."""
+    cleared = []
+    for st in list_exited():
+        if label is None or st.instance.label == label:
+            _exited_path(st.instance.label).unlink(missing_ok=True)
+            cleared.append(st.instance.label)
+    return cleared
+
+
 def _write(inst: Instance) -> None:
     instances_dir().mkdir(parents=True, exist_ok=True)
     tmp = _state_path(inst.label).with_suffix(".tmp")
@@ -64,6 +101,8 @@ def list_instances() -> list[Instance]:
         return []
     out = []
     for p in sorted(instances_dir().glob("*.json")):
+        if p.name.endswith(".exited.json"):
+            continue
         try:
             out.append(Instance(**json.loads(p.read_text())))
         except (ValueError, TypeError):
@@ -118,16 +157,15 @@ def health(host: str, port: int) -> str:
 
 
 def status() -> list[Status]:
-    """Live instances plus, once, any that died since the last call (their state file is removed)."""
+    """Live instances, plus exited ones (state 'dead' with log tail) until dismissed or restarted."""
     out = []
     for inst in list_instances():
         if not _alive(inst):
-            _state_path(inst.label).unlink(missing_ok=True)
-            out.append(Status(inst, "dead", "down"))
+            _mark_exited(inst)
             continue
         h = health(inst.host, inst.port)
         out.append(Status(inst, "running" if h == "ok" else "starting", h))
-    return out
+    return out + list_exited()
 
 
 def tail_log(label: str, n: int = 100) -> str:
@@ -172,6 +210,7 @@ def prepare(cfg: Config, label: str, runner: str | None = None, port: int | None
         if state:
             R.rm_container(cmd[0], container)
     _check_port_free(cfg.settings.host, port)
+    _exited_path(label).unlink(missing_ok=True)
     return model, runner, port, cmd, container
 
 
@@ -196,7 +235,7 @@ def wait_ready(inst: Instance, timeout: float = 180, tick=None) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if not _alive(inst):
-            _state_path(inst.label).unlink(missing_ok=True)
+            _mark_exited(inst)
             raise Error(f"'{inst.label}' exited during startup. Last log lines:\n{tail_log(inst.label, 20)}")
         if health(inst.host, inst.port) == "ok":
             return

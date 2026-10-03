@@ -15,24 +15,7 @@
   <label>Description <input name="description" value="{{ form.get('description', '') }}"></label>
   <label>HF repo <input name="hf_repo" value="{{ form.get('hf_repo', '') }}" placeholder="org/model"></label>
   <label>Port <input name="port" type="number" value="{{ form.get('port', '') }}" placeholder="{{ cfg.settings.port }}"></label>
-  <div class="grid">
-  {% for name, (flag, kind) in fields.items() %}
-    <label>{{ name }} <small>{{ flag }}</small>
-    {% if kind == 'bool' %}
-      <select name="{{ name }}"><option value="">inherit</option><option value="true" {{ 'selected' if form.get(name) == 'true' }}>yes</option><option value="false" {{ 'selected' if form.get(name) == 'false' }}>no</option></select>
-    {% elif kind == 'tristate' %}
-      <select name="{{ name }}"><option value="">inherit</option>{% for o in ['on', 'off', 'auto'] %}<option {{ 'selected' if form.get(name) == o }}>{{ o }}</option>{% endfor %}</select>
-    {% elif kind == 'int' %}
-      <input name="{{ name }}" type="number" step="1" value="{{ form.get(name, '') }}">
-    {% elif kind == 'float' %}
-      <input name="{{ name }}" type="number" step="any" value="{{ form.get(name, '') }}">
-    {% else %}
-      <input name="{{ name }}" value="{{ form.get(name, '') }}">
-    {% endif %}
-    </label>
-  {% endfor %}
-  </div>
-  <label>Extra args <input name="extra_args" value="{{ form.get('extra_args', '') }}" placeholder="--cache-ram 4096 -fit on"></label>
+  {% include "_fields.html" %}
   {% if not editing %}<label class="inline"><input type="checkbox" name="force"> overwrite an existing models.d entry</label>{% endif %}
   <button class="btn btn-start" type="submit">Save</button>
 </form>

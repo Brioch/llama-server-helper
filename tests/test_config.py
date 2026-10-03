@@ -124,12 +124,32 @@ def test_remove_model(env):
     cfg = C.load()
     C.write_model(cfg, {"label": "x", "file": "b.gguf"})
     cfg = C.load()
-    C.remove_model(cfg, "x")
-    assert not (env.models_d / "x.yaml").exists()
+    assert C.remove_model(cfg, "x") == [env.models_d / "x.yaml"]
+    assert not (env.models_d / "x.yaml").exists() and (env.models_dir / "b.gguf").exists()
     with pytest.raises(C.Error, match="remove it by hand"):
         C.remove_model(cfg, "a")
-    with pytest.raises(C.Error, match="no models.d entry"):
+    with pytest.raises(C.Error, match="unknown model"):
         C.remove_model(cfg, "nope")
+    with pytest.raises(C.Error, match="use --purge"):
+        C.remove_model(C.load(), "b")
+
+
+def test_remove_model_purge(env):
+    cfg = C.load()
+    C.write_model(cfg, {"label": "x", "file": "b.gguf"})
+    C.write_model(cfg, {"label": "x2", "file": "b.gguf"})
+    cfg = C.load()
+    with pytest.raises(C.Error, match="also used by x2; nothing removed"):
+        C.remove_model(cfg, "x", purge=True)
+    assert (env.models_d / "x.yaml").exists()
+    C.remove_model(cfg, "x2")
+    removed = C.remove_model(C.load(), "x", purge=True)
+    assert removed == [env.models_d / "x.yaml", env.models_dir / "b.gguf"]
+    assert not (env.models_dir / "b.gguf").exists()
+    # discovered sharded model: every shard goes
+    removed = C.remove_model(C.load(), "big", purge=True)
+    assert [p.name for p in removed] == ["big-00001-of-00002.gguf", "big-00002-of-00002.gguf"]
+    assert "big" not in C.load().models
 
 
 def test_init_config(env):
@@ -139,3 +159,16 @@ def test_init_config(env):
     assert cfg.settings.runner == "podman" and cfg.models["a"].jinja is True
     with pytest.raises(C.Error, match="already exists"):
         C.init_config(env.config_path, str(env.models_dir))
+
+
+def test_model_defaults_file_overlay(env):
+    (env.config_dir / "model_defaults.yaml").write_text("ctx_size: 8\nthreads: 2\n")
+    cfg = C.load()
+    assert cfg.model_defaults == {"ctx_size": 8, "threads": 2}
+    assert cfg.defaults_from_config == {"ctx_size": 4096} and cfg.defaults_from_file == {"ctx_size": 8, "threads": 2}
+    assert cfg.models["b"].ctx_size == 8 and cfg.models["a"].threads == 2
+    assert C.write_defaults(cfg, {"ctx_size": "", "jinja": "true"}) == cfg.defaults_path
+    assert C.load().model_defaults == {"ctx_size": 4096, "jinja": True}
+    assert C.write_defaults(cfg, {}) is None and not cfg.defaults_path.exists()
+    with pytest.raises(C.Error, match="unknown key 'port'"):
+        C.write_defaults(cfg, {"port": 1})

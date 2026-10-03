@@ -4,6 +4,7 @@ import signal
 import time
 
 import pytest
+import yaml
 
 from llama_server_helper import hf
 from llama_server_helper import process as P
@@ -29,6 +30,54 @@ def test_index_escapes(env, client):
     assert "&lt;b&gt;hi&lt;/b&gt;" in html and "<b>hi</b>" not in html
     assert 'href="https://huggingface.co/org/m"' in html
     assert 'data-label="a"' in html and "ctx_size=4096" in html
+    assert 'data-role="links"' in html and 'data-role="crash"' in html
+
+
+def test_crash_feedback_and_dismiss(env, client):
+    env.models_d.mkdir()
+    (env.models_d / "x.yaml").write_text("file: b.gguf\n")
+    # make the fake exit with an error: remove the file between the pre-check and the spawn
+    orig = P.prepare
+
+    def prepare_then_delete(*a, **kw):
+        r = orig(*a, **kw)
+        (env.models_dir / "b.gguf").unlink()
+        return r
+
+    P.prepare = prepare_then_delete
+    try:
+        assert client.post("/api/start", json={"label": "x"}).status_code == 200
+    finally:
+        P.prepare = orig
+    deadline = time.time() + 5
+    while time.time() < deadline and not client.get("/api/status").get_json()["exited"]:
+        time.sleep(0.1)
+    ex = client.get("/api/status").get_json()["exited"]
+    assert ex[0]["label"] == "x" and "model file not found" in ex[0]["log_tail"]
+    assert client.post("/api/dismiss", json={"label": "x"}).get_json() == {"cleared": ["x"]}
+    assert client.get("/api/status").get_json()["exited"] == []
+
+
+def test_delete_and_command(env, client):
+    env.models_d.mkdir()
+    (env.models_d / "x.yaml").write_text("file: b.gguf\ntemperature: 0.1\n")
+    html = client.get("/").get_data(as_text=True)
+    assert html.count('data-action="delete"') == 2  # x (models.d) and big (discovered, purge only); not a
+    assert html.count('data-purge-only="1"') == 1
+    d = client.get("/api/command/x").get_json()
+    assert d["inherited"] == {"ctx_size": 4096} and "--temp 0.1" in d["command"] and "--ctx-size" in d["argv"]
+    assert client.get("/api/command/a").get_json()["inherited"] == {"ctx_size": 4096}
+    assert client.get("/api/command/nope").status_code == 404
+    assert client.post("/api/models/a/delete", json={}).status_code == 400
+    client.post("/api/start", json={"label": "x"})
+    assert client.post("/api/models/x/delete", json={}).status_code == 409
+    client.post("/api/stop", json={"label": "x"})
+    assert client.post("/api/models/x/delete", json={}).get_json() == {"removed": [str(env.models_d / "x.yaml")]}
+    assert not (env.models_d / "x.yaml").exists() and (env.models_dir / "b.gguf").exists()
+    html = client.get("/").get_data(as_text=True)
+    assert 'data-purge-only="1"' in html  # b is discovered again
+    r = client.post("/api/models/b/delete", json={"purge": True}).get_json()
+    assert r == {"removed": [str(env.models_dir / "b.gguf")]} and not (env.models_dir / "b.gguf").exists()
 
 
 def test_index_hides_missing_files(env, client):
@@ -36,7 +85,15 @@ def test_index_hides_missing_files(env, client):
     (env.models_d / "gone.yaml").write_text("file: gone.gguf\n")
     html = client.get("/").get_data(as_text=True)
     assert 'data-label="gone"' not in html
-    assert "Hidden, .gguf not in models_dir" in html and "gone.gguf" in html
+    assert "1 model hidden" in html and 'href="/missing"' in html
+    html = client.get("/missing").get_data(as_text=True)
+    assert "<strong>gone</strong>" in html and 'data-action="delete" data-label="gone"' in html
+    assert "Pull again" not in html
+    (env.models_d / "gone.yaml").write_text("file: gone.gguf\nhf_repo: org/m\n")
+    html = client.get("/missing").get_data(as_text=True)
+    assert "/pull?repo_id=org/m&amp;filename=gone.gguf&amp;label=gone" in html
+    html = client.get("/pull?repo_id=org/m&filename=gone.gguf&label=gone").get_data(as_text=True)
+    assert 'value="org/m"' in html and 'value="gone.gguf"' in html and "gone.gguf" in html
 
 
 def test_add_form(env, client):
@@ -84,7 +141,7 @@ def test_api_start_stop_logs(env, client):
     assert "--alias" in client.get("/api/logs/a").get_data(as_text=True)
     assert client.get("/api/logs/..%2Fx").status_code == 404
     assert client.post("/api/stop", json={}).get_json() == {"stopped": "a"}
-    assert client.get("/api/status").get_json() == {"instances": []}
+    assert client.get("/api/status").get_json() == {"instances": [], "exited": []}
     assert client.post("/api/stop", json={}).status_code == 400
     assert client.post("/api/start", json={"label": "nope"}).status_code == 400
 
@@ -109,3 +166,23 @@ def test_pull_job(env, client, monkeypatch):
     assert job["state"] == "done" and job["done"] == 10 and (env.models_d / "c.yaml").is_file()
     assert client.get("/api/jobs/zzz").status_code == 404
     assert client.post("/pull", data={"repo_id": "", "filename": ""}).status_code == 400
+
+
+def test_defaults_page(env, client):
+    html = client.get("/defaults").get_data(as_text=True)
+    assert 'placeholder="4096"' in html and "Model defaults" in html
+    r = client.post("/defaults", data={"ctx_size": "32", "flash_attn": "auto", "jinja": ""})
+    assert r.status_code == 302
+    assert yaml.safe_load((env.config_dir / "model_defaults.yaml").read_text()) == {"ctx_size": 32, "flash_attn": "auto"}
+    html = client.get("/").get_data(as_text=True)
+    assert "ctx_size=32" in html and "flash_attn=auto" in html
+    html = client.get("/add").get_data(as_text=True)
+    assert 'placeholder="32"' in html and "inherit (auto)" in html
+    assert client.post("/defaults", data={}).status_code == 302
+    assert not (env.config_dir / "model_defaults.yaml").exists()
+
+
+def test_hf_files_api(env, client, monkeypatch):
+    monkeypatch.setattr(hf, "list_gguf", lambda repo: [{"path": "x.gguf", "size": 3, "shards": 1}])
+    assert client.get("/api/hf/files?repo=org/m").get_json() == {"files": [{"path": "x.gguf", "size": 3, "shards": 1}]}
+    assert client.get("/api/hf/files").status_code == 400

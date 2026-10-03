@@ -13,7 +13,7 @@ from . import config as C
 from . import process as P
 
 
-def _model_options(p: argparse.ArgumentParser) -> None:
+def _model_options(p: argparse.ArgumentParser, meta: bool = True) -> None:
     """One option per structured field, generated from config.FIELDS."""
     g = p.add_argument_group("model parameters")
     for name, (_, kind) in C.FIELDS.items():
@@ -25,14 +25,28 @@ def _model_options(p: argparse.ArgumentParser) -> None:
         else:
             g.add_argument(opt, type={"int": int, "float": float}.get(kind, str), dest=name)
     g.add_argument("--extra-args", metavar="ARGS", help="extra llama-server flags as one quoted string")
-    g.add_argument("--description")
-    g.add_argument("--hf-repo")
-    g.add_argument("--port", type=int, help="per-model port")
+    if meta:
+        g.add_argument("--description")
+        g.add_argument("--hf-repo")
+        g.add_argument("--port", type=int, help="per-model port")
 
 
 def _entry_from_args(args) -> dict:
     keys = list(C.FIELDS) + ["extra_args", "description", "hf_repo", "port"]
     return {k: getattr(args, k) for k in keys if getattr(args, k, None) is not None}
+
+
+def cmd_defaults(cfg: C.Config, args) -> int:
+    if args.what == "set":
+        entry = {**cfg.defaults_from_file, **_entry_from_args(args)}
+        for k in args.unset or []:
+            entry.pop(k, None)
+        path = C.write_defaults(cfg, entry)
+        print(f"wrote {path}" if path else f"removed {cfg.defaults_path} (no overrides left)")
+        return 0
+    print(json.dumps({"config.yaml": cfg.defaults_from_config, "model_defaults.yaml": cfg.defaults_from_file,
+                      "effective": cfg.model_defaults}, indent=2))
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -60,6 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("status", help="show running instances")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--clear", action="store_true", help="forget exited instances")
 
     s = sub.add_parser("logs", help="show a model's log")
     s.add_argument("label")
@@ -74,6 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("rm", help="delete models.d/<label>.yaml")
     s.add_argument("label")
+    s.add_argument("--purge", action="store_true", help="also delete the .gguf file (and its shards) if no other model uses it")
 
     s = sub.add_parser("pull", help="download a .gguf from Hugging Face and register it")
     s.add_argument("repo_id")
@@ -86,6 +102,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--write", action="store_true", help="apply (backs up config.yaml to config.yaml.bak)")
     s.add_argument("--all", action="store_true", help="also migrate models whose .gguf is no longer in models_dir")
     s.add_argument("--force", action="store_true", help="overwrite differing models.d files and an existing config.yaml.bak")
+
+    s = sub.add_parser("defaults", help="show or change model_defaults (writes model_defaults.yaml)")
+    s.add_argument("what", choices=["show", "set"])
+    s.add_argument("--unset", action="append", metavar="FIELD", help="drop an override (repeatable)")
+    _model_options(s, meta=False)
 
     s = sub.add_parser("config", help="show config path or resolved config")
     s.add_argument("what", choices=["path", "show"])
@@ -136,15 +157,18 @@ def cmd_start(cfg: C.Config, args) -> int:
 
 
 def cmd_status(cfg: C.Config, args) -> int:
+    if args.clear:
+        print("cleared: " + (", ".join(P.dismiss()) or "nothing"))
+        return 0
     sts = P.status()
     if args.json:
-        print(json.dumps([{**dataclasses.asdict(st.instance), "state": st.state, "health": st.health}
-                          for st in sts], indent=2))
+        print(json.dumps([{**dataclasses.asdict(st.instance), "state": st.state, "health": st.health,
+                           "exited_at": st.exited_at} for st in sts], indent=2))
         return 0
     live = [st for st in sts if st.state != "dead"]
     for st in sts:
         if st.state == "dead":
-            print(f"'{st.instance.label}' exited; log: {st.instance.log}")
+            print(f"'{st.instance.label}' exited at {st.exited_at}; log: {st.instance.log} (status --clear to forget)")
     if not live:
         print("nothing running")
         return 0
@@ -203,6 +227,8 @@ def cmd_config(cfg: C.Config, args) -> int:
         s["runner"] = f"{args.runner} (overridden, config says {args.configured_runner})"
     print(f"# {cfg.path}")
     print(json.dumps({"settings": s, "model_defaults": cfg.model_defaults,
+                      "model_defaults_sources": {"config.yaml": cfg.defaults_from_config,
+                                                 "model_defaults.yaml": cfg.defaults_from_file},
                       "models": {m.label: {"source": m.source, "file": m.file, "exists": m.exists, **m.params()}
                                  for m in cfg.models.values()}}, indent=2))
     return 0
@@ -231,10 +257,13 @@ def main(argv=None) -> int:
             print(f"stopped '{P.stop(cfg, args.label, args.timeout)}'")
             return 0
         if args.cmd == "rm":
-            print(f"removed {C.remove_model(cfg, args.label)}")
+            if any(st.instance.label == args.label and st.state != "dead" for st in P.status()):
+                raise C.Error(f"'{args.label}' is running; stop it first")
+            for path in C.remove_model(cfg, args.label, args.purge):
+                print(f"removed {path}")
             return 0
         return {"list": cmd_list, "start": cmd_start, "status": cmd_status, "logs": cmd_logs,
-                "add": cmd_add, "pull": cmd_pull, "config": cmd_config}[args.cmd](cfg, args)
+                "add": cmd_add, "pull": cmd_pull, "config": cmd_config, "defaults": cmd_defaults}[args.cmd](cfg, args)
     except C.Error as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

@@ -249,8 +249,14 @@ class Settings:
 class Config:
     path: Path
     settings: Settings
-    model_defaults: dict
+    model_defaults: dict              # merged: config.yaml model_defaults overlaid by model_defaults.yaml
     models: dict[str, Model]
+    defaults_from_config: dict = field(default_factory=dict)
+    defaults_from_file: dict = field(default_factory=dict)
+
+    @property
+    def defaults_path(self) -> Path:
+        return self.path.parent / "model_defaults.yaml"
 
     @property
     def dir(self) -> Path:
@@ -336,7 +342,13 @@ def load(path: str | os.PathLike | None = None) -> Config:
         raise Error(V1_HINT)
 
     settings = _load_settings(raw, cpath)
-    defaults = coerce(raw.get("model_defaults") or {}, f"{cpath.name} model_defaults", allow_meta=False)
+    defaults_cfg = coerce(raw.get("model_defaults") or {}, f"{cpath.name} model_defaults", allow_meta=False)
+    defaults_file = {}
+    dpath = cpath.parent / "model_defaults.yaml"
+    if dpath.is_file():
+        with open(dpath) as f:
+            defaults_file = coerce(yaml.safe_load(f) or {}, dpath.name, allow_meta=False)
+    defaults = {**defaults_cfg, **defaults_file}
 
     entries: list[tuple[dict, str]] = []
     if not isinstance(raw_models, list):
@@ -378,7 +390,8 @@ def load(path: str | os.PathLike | None = None) -> Config:
         inherited = {**defaults, "extra_args": list(defaults.get("extra_args", []))}
         models[label] = Model(label=label, file=name, **inherited, source="discovered")
 
-    return Config(path=cpath, settings=settings, model_defaults=defaults, models=models)
+    return Config(path=cpath, settings=settings, model_defaults=defaults, models=models,
+                  defaults_from_config=defaults_cfg, defaults_from_file=defaults_file)
 
 
 # ---------------------------------------------------------------- writes
@@ -404,15 +417,53 @@ def write_model(cfg: Config, entry: dict, force: bool = False) -> Path:
     return target
 
 
-def remove_model(cfg: Config, label: str) -> Path:
+def write_defaults(cfg: Config, entry: dict) -> Path | None:
+    """Write model_defaults.yaml (overlays config.yaml's model_defaults). Empty entry removes the file."""
+    data = coerce(entry, "model_defaults", allow_meta=False)
+    if not data:
+        cfg.defaults_path.unlink(missing_ok=True)
+        return None
+    tmp = cfg.defaults_path.with_suffix(".yaml.tmp")
+    with open(tmp, "w") as f:
+        yaml.safe_dump(data, f, sort_keys=False)
+    os.replace(tmp, cfg.defaults_path)
+    return cfg.defaults_path
+
+
+def shard_files(models_dir: Path, file: str) -> list[Path]:
+    """The file itself, or every shard of its set."""
+    m = SHARD_RE.search(file)
+    if not m:
+        return [models_dir / file]
+    total = m.group(0).split("-of-")[1]
+    base = file[:m.start()]
+    return sorted(p for p in (models_dir / file).parent.glob(f"{Path(base).name}-*-of-{total}") if p.is_file())
+
+
+def remove_model(cfg: Config, label: str, purge: bool = False) -> list[Path]:
+    """Delete models.d/<label>.yaml; with purge, also the .gguf (and its shards) if nothing else uses it.
+    Returns the paths removed."""
     m = cfg.models.get(label)
-    if m is not None and m.source == cfg.path.name:
+    if m is None:
+        raise Error(f"unknown model '{label}'")
+    if m.source == cfg.path.name:
         raise Error(f"'{label}' is defined in {cfg.path}; remove it by hand")
-    target = cfg.models_d / f"{label}.yaml"
-    if not target.is_file():
-        raise Error(f"no models.d entry for '{label}'")
-    target.unlink()
-    return target
+    if m.source == "discovered" and not purge:
+        raise Error(f"'{label}' is discovered, it has no models.d entry; use --purge to delete the file")
+    if purge:
+        others = [o.label for o in cfg.models.values() if o.file == m.file and o.label != label]
+        if others:
+            raise Error(f"{m.file} is also used by {', '.join(others)}; nothing removed")
+    removed = []
+    entry = cfg.models_d / f"{label}.yaml"
+    if entry.is_file():
+        entry.unlink()
+        removed.append(entry)
+    if purge:
+        for f in shard_files(cfg.settings.models_dir, m.file):
+            f.unlink()
+            removed.append(f)
+    return removed
 
 
 INIT_TEMPLATE = """\

@@ -111,6 +111,16 @@ def test_crash_during_startup_reports_log(env):
         P.wait_ready(inst, timeout=5)
     assert "model file not found" in str(e.value)
     assert P.list_instances() == []
+    # the crash stays visible until dismissed or restarted
+    for _ in range(2):
+        [st] = P.status()
+        assert st.state == "dead" and st.exited_at and "model file not found" in st.log_tail
+    assert P.dismiss("x") == ["x"] and P.status() == []
+    P.start(cfg, "x")
+    assert wait(lambda: any(s.state == "dead" for s in P.status()))
+    P.start(cfg, "a")  # starting another model does not clear x's marker
+    assert [s.instance.label for s in P.status() if s.state == "dead"] == ["x"]
+    assert P.dismiss() == ["x"]
 
 
 def test_stale_pid_is_not_alive(env):

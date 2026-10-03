@@ -52,3 +52,22 @@ h2 { font-size: 1.1rem; margin-bottom: 0.5rem; }
 .form .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0.75rem; }
 .form button { align-self: flex-start; }
 progress { width: 100%; margin: 0.75rem 0; }
+.btn-small { padding: 0.2rem 0.6rem; font-size: 0.75rem; }
+.btn-ghost.danger { color: var(--danger); border-color: var(--danger); }
+.btn-ghost.danger:hover { background: var(--danger); color: white; }
+.links { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.4rem; font-size: 0.85rem; }
+.links code { color: var(--text-dim); }
+.crash { border: 1px solid var(--danger); border-radius: 6px; padding: 0.6rem 0.8rem; margin-bottom: 0.75rem; }
+.crash-title { display: flex; justify-content: space-between; align-items: center; color: var(--danger); font-size: 0.85rem; margin-bottom: 0.4rem; }
+.crash pre { font-size: 0.75rem; color: var(--text-dim); max-height: 200px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+.table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.table th, .table td { text-align: left; padding: 0.7rem 0.9rem; border-bottom: 1px solid var(--border); vertical-align: top; font-size: 0.9rem; }
+.table th { color: var(--text-dim); font-weight: 500; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.03em; }
+.table tr:last-child td { border-bottom: none; }
+.table td.chips { display: table-cell; }
+.table td.chips .chip { margin: 0 0.3rem 0.3rem 0; display: inline-block; }
+.table td.actions { white-space: nowrap; }
+.row { display: flex; gap: 0.5rem; }
+.row input { flex: 1; }
+.defaults-chips { align-items: center; margin-bottom: 1rem; }
+.defaults-chips .dim { margin: 0; }

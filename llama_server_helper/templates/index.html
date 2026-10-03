@@ -1,6 +1,12 @@
 {% extends "base.html" %}
 {% block content %}
 <p class="dim">runner <code>{{ cfg.settings.runner }}</code> · models in <code>{{ cfg.settings.models_dir }}</code> · config <code>{{ cfg.path }}</code></p>
+{% if cfg.model_defaults %}
+<div class="chips defaults-chips"><span class="dim">defaults:</span>
+  {% for k, v in cfg.model_defaults.items() %}<span class="chip">{{ k }}={{ v if k != 'extra_args' else v | join(' ') }}</span>{% endfor %}
+  <a class="dim" href="{{ url_for('defaults') }}">edit</a>
+</div>
+{% endif %}
 <div id="models">
 {% for m in models %}
   {% set st = live.get(m.label) %}
@@ -12,13 +18,25 @@
           <span class="badge state" data-role="state" {% if not st %}hidden{% endif %}>{{ st.state if st }}</span>
         </div>
         <div class="model-file">{{ m.file }}</div>
+        <div class="links" data-role="links" hidden>
+          <a data-role="open" href="#" target="_blank" rel="noopener">Open UI</a>
+          <code data-role="base-url"></code>
+          <button class="btn btn-ghost btn-small" data-action="copy" type="button">Copy</button>
+        </div>
       </div>
       <div class="actions">
         <button class="btn btn-start" data-action="start" {% if st %}disabled{% endif %}>Start</button>
         <button class="btn btn-stop" data-action="stop" {% if not st %}hidden{% endif %}>Stop</button>
         <button class="btn btn-ghost" data-action="logs">Logs</button>
+        <button class="btn btn-ghost" data-action="command">Command</button>
         {% if m.source != cfg.path.name %}<a class="btn btn-ghost" href="{{ url_for('edit', label=m.label) }}">Edit</a>{% endif %}
+        {% if m.source.startswith('models.d/') %}<button class="btn btn-ghost danger" data-action="delete" data-file="{{ m.file }}">Delete</button>
+        {% elif m.source == 'discovered' %}<button class="btn btn-ghost danger" data-action="delete" data-file="{{ m.file }}" data-purge-only="1">Delete file</button>{% endif %}
       </div>
+    </div>
+    <div class="crash" data-role="crash" hidden>
+      <div class="crash-title"><span data-role="crash-text"></span> <button class="btn btn-ghost btn-small" data-action="dismiss">Dismiss</button></div>
+      <pre data-role="crash-log"></pre>
     </div>
     {% if m.description %}<div class="model-desc">{{ m.description }}</div>{% endif %}
     {% if m.hf_repo %}<div class="model-desc"><a href="https://huggingface.co/{{ m.hf_repo }}" target="_blank" rel="noopener">{{ m.hf_repo }}</a></div>{% endif %}
@@ -29,6 +47,7 @@
       {% if m.port %}<span class="chip">port={{ m.port }}</span>{% endif %}
     </div>
     {% endif %}
+    <pre class="log" data-role="command" hidden></pre>
     <pre class="log" data-role="log" hidden></pre>
   </div>
 {% else %}
@@ -36,8 +55,6 @@
 {% endfor %}
 </div>
 {% if missing %}
-<p class="dim missing-list">Hidden, .gguf not in models_dir:
-  {% for m in missing %}<code>{{ m.label }}</code> ({{ m.file }}, {{ m.source }}){{ ", " if not loop.last }}{% endfor %}.
-  Remove with <code>llama-helper rm &lt;label&gt;</code> or pull the file again.</p>
+<p class="dim missing-list">{{ missing | length }} model{{ 's' if missing | length != 1 }} hidden because the .gguf is not in models_dir. <a href="{{ url_for('missing_page') }}">Show them</a></p>
 {% endif %}
 {% endblock %}

@@ -9,6 +9,7 @@ from flask import Flask, Response, abort, jsonify, redirect, render_template, re
 
 from . import config as C
 from . import process as P
+from . import runner as R
 
 JOBS: dict[str, dict] = {}
 
@@ -28,7 +29,9 @@ def _pull_job(job: dict, cfg: C.Config, repo_id: str, filename: str, label: str 
             job["done"], job["total"] = self.n, self.total
 
     try:
-        path = hf.pull(cfg, repo_id, filename, label, tqdm_class=Progress)
+        existing = cfg.models.get(label) if label else None
+        force = existing is not None and existing.source.startswith("models.d/")
+        path = hf.pull(cfg, repo_id, filename, label, tqdm_class=Progress, force=force)
         job.update(state="done", path=str(path))
     except Exception as e:  # surfaced to the page, not lost in a thread
         job.update(state="error", error=str(e))
@@ -49,16 +52,23 @@ def create_app(config_path=None, runner=None) -> Flask:
         return {st.instance.label: st for st in P.status() if st.state != "dead"}
 
     def status_json() -> dict:
-        return {"instances": [
-            {"label": st.instance.label, "state": st.state, "health": st.health, "port": st.instance.port,
-             "pid": st.instance.pid, "runner": st.instance.runner, "started_at": st.instance.started_at}
-            for st in live().values()]}
+        sts = P.status()
+        return {
+            "instances": [
+                {"label": st.instance.label, "state": st.state, "health": st.health, "port": st.instance.port,
+                 "pid": st.instance.pid, "runner": st.instance.runner, "started_at": st.instance.started_at}
+                for st in sts if st.state != "dead"],
+            "exited": [
+                {"label": st.instance.label, "exited_at": st.exited_at, "log_tail": st.log_tail,
+                 "log": st.instance.log}
+                for st in sts if st.state == "dead"],
+        }
 
     @app.errorhandler(C.Error)
     def on_error(e):
         msg = str(e)
         if request.path.startswith("/api/"):
-            conflict = ("already running", "is running on port", "already in use", "not tracked")
+            conflict = ("already running", "is running on port", "already in use", "not tracked", "stop it first")
             code = 409 if any(c in msg for c in conflict) else 400
             return jsonify(error=msg), code
         return render_template("error.html", error=msg), 400
@@ -69,6 +79,38 @@ def create_app(config_path=None, runner=None) -> Flask:
         models = [m for m in cfg.models.values() if m.exists]
         missing = [m for m in cfg.models.values() if not m.exists]
         return render_template("index.html", cfg=cfg, models=models, missing=missing, live=live())
+
+    @app.get("/missing")
+    def missing_page():
+        cfg = load()
+        return render_template("missing.html", cfg=cfg, missing=[m for m in cfg.models.values() if not m.exists])
+
+    def _hints(defaults: dict) -> dict:
+        """Display values of inherited defaults, for placeholders."""
+        return {k: (shlex.join(v) if k == "extra_args" else "true" if v is True else "false" if v is False else v)
+                for k, v in defaults.items()}
+
+    @app.route("/defaults", methods=["GET", "POST"])
+    def defaults():
+        cfg = load()
+        if request.method == "POST":
+            entry = {k: v for k, v in request.form.items() if v != ""}
+            try:
+                C.write_defaults(cfg, entry)
+            except C.Error as e:
+                return render_template("defaults.html", cfg=cfg, fields=C.FIELDS, form=request.form,
+                                       hints=_hints(cfg.defaults_from_config), error=str(e)), 400
+            return redirect(url_for("index"))
+        return render_template("defaults.html", cfg=cfg, fields=C.FIELDS, form=_hints(cfg.defaults_from_file),
+                               hints=_hints(cfg.defaults_from_config), error=None)
+
+    @app.get("/api/hf/files")
+    def api_hf_files():
+        from . import hf
+        repo = request.args.get("repo", "").strip()
+        if not repo:
+            return jsonify(error="repo is required"), 400
+        return jsonify(files=hf.list_gguf(repo))
 
     def _prefill(m: C.Model) -> dict:
         out = {"label": m.label, "file": m.file}
@@ -84,7 +126,7 @@ def create_app(config_path=None, runner=None) -> Flask:
     def model_form(cfg: C.Config, editing: C.Model | None):
         form = request.form if request.method == "POST" else (_prefill(editing) if editing else request.args)
         ctx = {"cfg": cfg, "fields": C.FIELDS, "files": C.discover(cfg.settings.models_dir),
-               "form": form, "editing": editing}
+               "form": form, "editing": editing, "hints": _hints(cfg.model_defaults)}
         if request.method == "POST":
             entry = {k: v for k, v in request.form.items() if v != "" and k != "force"}
             try:
@@ -132,7 +174,7 @@ def create_app(config_path=None, runner=None) -> Flask:
             except C.Error as e:
                 return render_template("pull.html", error=str(e), form=f, job=None), 400
             return redirect(url_for("pull_job", job_id=job_id))
-        return render_template("pull.html", error=None, form={}, job=None)
+        return render_template("pull.html", error=None, form=request.args, job=None)
 
     @app.get("/pull/<job_id>")
     def pull_job(job_id):
@@ -158,6 +200,28 @@ def create_app(config_path=None, runner=None) -> Flask:
     def api_stop():
         data = request.get_json(silent=True) or {}
         return jsonify(stopped=P.stop(load(), data.get("label") or None))
+
+    @app.post("/api/dismiss")
+    def api_dismiss():
+        data = request.get_json(silent=True) or {}
+        return jsonify(cleared=P.dismiss(data.get("label") or None))
+
+    @app.post("/api/models/<label>/delete")
+    def api_delete(label):
+        cfg = load()
+        if label in live():
+            raise C.Error(f"'{label}' is running; stop it first")
+        purge = bool((request.get_json(silent=True) or {}).get("purge"))
+        removed = C.remove_model(cfg, label, purge)
+        return jsonify(removed=[str(p) for p in removed])
+
+    @app.get("/api/command/<label>")
+    def api_command(label):
+        cfg = load()
+        m = cfg.models.get(label) or abort(404)
+        argv = R.command(cfg, m)
+        inherited = {k: v for k, v in cfg.model_defaults.items() if k not in m.raw}
+        return jsonify(argv=argv, command=shlex.join(argv), inherited=inherited)
 
     @app.get("/api/logs/<label>")
     def api_logs(label):
