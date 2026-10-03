@@ -113,3 +113,25 @@ def test_list_shows_metadata_and_tags(env, capsys):
     assert main(["list", "--json"]) == 0
     bee = next(m for m in json.loads(capsys.readouterr().out) if m["label"] == "bee")
     assert bee["info"]["family"] == "Qwen3.6" and bee["tags"] == ["chat", "reasoning"]
+
+
+def test_start_second_model(env, capsys, monkeypatch):
+    from llama_server_helper import process as P2
+    monkeypatch.setattr(P2, "gpu_memory", lambda: None)
+    env.models_d.mkdir()
+    (env.models_d / "y.yaml").write_text(f"file: b.gguf\nport: {env.port + 1}\n")
+    assert main(["start", "a"]) == 0
+    capsys.readouterr()
+    assert main(["start", "y"]) == 1  # not a terminal: refuses and says how to proceed
+    err = capsys.readouterr().err
+    assert "'a' (port" in err and "--replace or --alongside" in err
+    assert main(["start", "y", "--alongside"]) == 0
+    assert main(["start", "big", "--replace"]) == 0
+    assert [s.instance.label for s in P2.status() if s.state != "dead"] == ["big"]
+    # interactive answer
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: "c")
+    assert main(["start", "a"]) == 1 and "cancelled" in capsys.readouterr().out
+    monkeypatch.setattr("builtins.input", lambda prompt: "r")
+    assert main(["start", "a", "--no-wait"]) == 0
+    assert [s.instance.label for s in P2.status() if s.state != "dead"] == ["a"]

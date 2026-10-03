@@ -136,6 +136,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--port", type=int)
     s.add_argument("--no-wait", action="store_true", help="return right after spawning")
     s.add_argument("--foreground", action="store_true", help="run attached, no state file")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--replace", action="store_true", help="stop any running model first")
+    g.add_argument("--alongside", action="store_true", help="start next to a running model (on another port)")
 
     s = sub.add_parser("stop", help="stop a running model")
     s.add_argument("label", nargs="?")
@@ -218,12 +221,39 @@ def cmd_list(cfg: C.Config, args) -> int:
     return 0
 
 
+def _ask_others(e: "P.NeedsConfirm") -> str | None:
+    """Interactive choice after NeedsConfirm; None means cancel."""
+    if not sys.stdin.isatty():
+        hint = "--replace" + (" or --alongside" if e.alongside_ok else "")
+        raise C.Error(f"{e}\nrerun with {hint}")
+    print(e)
+    names = ", ".join(i.label for i in e.running)
+    prompt = f"[r] stop {names} and start" + ("  [a] start alongside" if e.alongside_ok else "") + "  [c] cancel: "
+    answer = input(prompt).strip().lower()
+    if answer.startswith("r"):
+        return "replace"
+    if answer.startswith("a") and e.alongside_ok:
+        return "alongside"
+    return None
+
+
 def cmd_start(cfg: C.Config, args) -> int:
+    others = "replace" if args.replace else "alongside" if args.alongside else "ask"
+    while True:
+        try:
+            if args.foreground:
+                _, _, _, cmd, _ = P.prepare(cfg, args.label, args.runner, args.port, others)
+            else:
+                inst = P.start(cfg, args.label, args.runner, args.port, others)
+            break
+        except P.NeedsConfirm as e:
+            others = _ask_others(e)
+            if others is None:
+                print("cancelled")
+                return 1
     if args.foreground:
-        _, _, _, cmd, _ = P.prepare(cfg, args.label, args.runner, args.port)
         print("🚀 " + shlex.join(cmd), flush=True)
         return subprocess.call(cmd)
-    inst = P.start(cfg, args.label, args.runner, args.port)
     print(f"started '{inst.label}' (pid {inst.pid}) on port {inst.port}; log: {inst.log}")
     if args.no_wait:
         return 0

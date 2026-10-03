@@ -18,6 +18,18 @@ from . import runner as R
 from .config import Config, Error, state_dir
 
 
+class NeedsConfirm(Error):
+    """Another model is running: the caller must choose to replace it or (on another port) run alongside."""
+
+    def __init__(self, message: str, running: list["Instance"], alongside_ok: bool):
+        super().__init__(message)
+        self.running = running
+        self.alongside_ok = alongside_ok
+
+
+OTHERS = ("ask", "replace", "alongside")
+
+
 @dataclass
 class Instance:
     label: str
@@ -187,21 +199,86 @@ def _check_port_free(host: str, port: int) -> None:
             raise Error(f"port {port} is already in use")
 
 
-def prepare(cfg: Config, label: str, runner: str | None = None, port: int | None = None):
-    """Validate and build the command. Returns (model, runner, port, cmd, container)."""
+def gpu_memory() -> list[dict] | None:
+    """[{index, name, used, total}] in bytes from nvidia-smi, or None when unavailable."""
+    nvsmi = shutil.which("nvidia-smi")
+    if not nvsmi:
+        return None
+    try:
+        r = subprocess.run([nvsmi, "--query-gpu=index,name,memory.used,memory.total", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    gpus = []
+    for line in r.stdout.strip().splitlines():
+        parts = [x.strip() for x in line.split(",")]
+        try:
+            gpus.append({"index": int(parts[0]), "name": parts[1],
+                         "used": int(parts[2]) << 20, "total": int(parts[3]) << 20})
+        except (ValueError, IndexError):
+            continue
+    return gpus or None
+
+
+def vram_note(weights: int | None) -> str:
+    """One sentence about the new model's weights and the GPUs' free memory, as far as known."""
+    from .gguf import human_bytes
+    gpus = gpu_memory()
+    parts = []
+    if weights:
+        parts.append(f"its weights alone need about {human_bytes(weights)} of VRAM, plus the KV cache")
+    if gpus:
+        used, total = sum(g["used"] for g in gpus), sum(g["total"] for g in gpus)
+        parts.append(f"GPU memory in use: {human_bytes(used)} of {human_bytes(total)} ({human_bytes(total - used)} free)")
+        if weights and weights > total - used:
+            parts.append("it will not fit next to what is running")
+    return "; ".join(parts)
+
+
+def _confirm_others(cfg: Config, label: str, port: int, others_live: list[Instance]) -> NeedsConfirm:
+    from .gguf import infos
+    names = ", ".join(f"'{i.label}' (port {i.port})" for i in others_live)
+    verb = "is" if len(others_live) == 1 else "are"
+    same_port = any(i.port == port for i in others_live)
+    if same_port:
+        msg = f"{names} {verb} already running. '{label}' uses the same port {port}, so it can only replace it"
+    else:
+        msg = f"{names} {verb} already running. Running '{label}' as well may exhaust GPU memory"
+    weights = infos(cfg.settings.models_dir, [cfg.get(label).file]).get(cfg.get(label).file, {}).get("disk")
+    note = vram_note(weights)
+    return NeedsConfirm(f"{msg}: {note}." if note else f"{msg}.", others_live, alongside_ok=not same_port)
+
+
+def prepare(cfg: Config, label: str, runner: str | None = None, port: int | None = None, others: str = "ask"):
+    """Validate and build the command. Returns (model, runner, port, cmd, container).
+
+    others: what to do when another model is running. 'ask' raises NeedsConfirm, 'replace' stops it
+    first, 'alongside' starts next to it (refused when they would share a port).
+    """
+    if others not in OTHERS:
+        raise Error(f"others must be one of {', '.join(OTHERS)}")
     model = cfg.get(label)
     if not model.exists:
         raise Error(f"model file '{model.file}' not found in {cfg.settings.models_dir}")
     runner = runner or cfg.settings.runner
     port = port or model.port or cfg.settings.port
-    for st in status():
-        if st.state == "dead":
-            continue
-        if st.instance.label == label:
-            raise Error(f"'{label}' is already running (pid {st.instance.pid}); run: llama-helper stop {label}")
-        if st.instance.port == port:
-            raise Error(f"'{st.instance.label}' is running on port {port}; stop it first or pass --port")
-    cmd = R.command(cfg, model, runner, port)
+    live = [st.instance for st in status() if st.state != "dead"]
+    for inst in live:
+        if inst.label == label:
+            raise Error(f"'{label}' is already running (pid {inst.pid}); run: llama-helper stop {label}")
+    others_live = [i for i in live if i.label != label]
+    if others_live and others == "ask":
+        raise _confirm_others(cfg, label, port, others_live)
+    if others == "alongside":
+        clash = next((i for i in others_live if i.port == port), None)
+        if clash:
+            raise Error(f"'{clash.label}' is running on port {port}; replace it or use another port")
+    cmd = R.command(cfg, model, runner, port)  # validate before stopping anything
+    if others == "replace":
+        for inst in others_live:
+            stop(cfg, inst.label)
     container = R.container_name(cfg.settings, label) if runner != "native" else None
     if container:
         state = R.container_state(cmd[0], container)
@@ -214,8 +291,9 @@ def prepare(cfg: Config, label: str, runner: str | None = None, port: int | None
     return model, runner, port, cmd, container
 
 
-def start(cfg: Config, label: str, runner: str | None = None, port: int | None = None) -> Instance:
-    model, runner, port, cmd, container = prepare(cfg, label, runner, port)
+def start(cfg: Config, label: str, runner: str | None = None, port: int | None = None,
+          others: str = "ask") -> Instance:
+    model, runner, port, cmd, container = prepare(cfg, label, runner, port, others)
     log = log_path(label)
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "wb") as f:

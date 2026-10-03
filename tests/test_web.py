@@ -212,3 +212,20 @@ def test_no_filter_bar_for_single_model(env, client):
     for name in ["b.gguf", "big-00001-of-00002.gguf", "big-00002-of-00002.gguf"]:
         (env.models_dir / name).unlink()
     assert 'id="filters"' not in client.get("/").get_data(as_text=True)
+
+
+def test_api_start_second_model_confirm(env, client, monkeypatch):
+    monkeypatch.setattr(P, "gpu_memory", lambda: None)
+    env.models_d.mkdir()
+    (env.models_d / "y.yaml").write_text(f"file: b.gguf\nport: {env.port + 1}\n")
+    assert client.post("/api/start", json={"label": "a"}).status_code == 200
+    r = client.post("/api/start", json={"label": "y"})
+    assert r.status_code == 409
+    assert r.get_json()["confirm"] == {"running": ["a"], "alongside": True}
+    assert client.post("/api/start", json={"label": "y", "others": "alongside"}).status_code == 200
+    r = client.post("/api/start", json={"label": "big"})
+    assert r.get_json()["confirm"] == {"running": ["a", "y"], "alongside": False}
+    assert client.post("/api/start", json={"label": "big", "others": "replace"}).status_code == 200
+    labels = [i["label"] for i in client.get("/api/status").get_json()["instances"]]
+    assert labels == ["big"]
+    assert 'data-role="confirm"' in client.get("/").get_data(as_text=True)

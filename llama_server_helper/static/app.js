@@ -12,7 +12,11 @@ async function api(path, body) {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  if (!res.ok) {
+    const err = new Error(data.error || res.statusText);
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 
@@ -180,6 +184,20 @@ async function resumeFinds() {
   } catch (e) { /* older server or offline: nothing to resume */ }
 }
 
+function showConfirm(card, message, confirm) {
+  const panel = card.querySelector('[data-role=confirm]');
+  const button = (text, action, cls) => {
+    const b = el('button', {className: `btn ${cls}`, type: 'button', textContent: text});
+    b.dataset.action = action;
+    return b;
+  };
+  const buttons = [button(`Stop ${confirm.running.join(', ')} and start`, 'start-replace', 'btn-stop')];
+  if (confirm.alongside) buttons.push(button('Start alongside', 'start-alongside', 'btn-ghost'));
+  buttons.push(button('Cancel', 'cancel-confirm', 'btn-ghost'));
+  panel.replaceChildren(el('p', {textContent: message}), el('div', {className: 'confirm-actions'}, ...buttons));
+  panel.hidden = false;
+}
+
 document.addEventListener('click', async e => {
   const btn = e.target.closest('button[data-action]');
   if (!btn) return;
@@ -188,9 +206,23 @@ document.addEventListener('click', async e => {
   const action = btn.dataset.action;
   showMsg('');
   try {
-    if (action === 'start') {
+    if (action === 'start' || action === 'start-replace' || action === 'start-alongside') {
+      const others = {start: 'ask', 'start-replace': 'replace', 'start-alongside': 'alongside'}[action];
       btn.disabled = true;
-      await api('/api/start', {label});
+      try {
+        await api('/api/start', {label, others});
+      } catch (err) {
+        if (err.data && err.data.confirm) {
+          showConfirm(card, err.message, err.data.confirm);
+          btn.disabled = false;
+          return;
+        }
+        throw err;
+      }
+      card.querySelector('[data-role=confirm]').hidden = true;
+    } else if (action === 'cancel-confirm') {
+      card.querySelector('[data-role=confirm]').hidden = true;
+      return;
     } else if (action === 'stop') {
       btn.disabled = true;
       await api('/api/stop', {label});

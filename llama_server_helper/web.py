@@ -82,6 +82,10 @@ def create_app(config_path=None, runner=None) -> Flask:
                 for st in sts if st.state == "dead"],
         }
 
+    @app.errorhandler(P.NeedsConfirm)
+    def on_needs_confirm(e):
+        return jsonify(error=str(e), confirm={"running": [i.label for i in e.running], "alongside": e.alongside_ok}), 409
+
     @app.errorhandler(C.Error)
     def on_error(e):
         msg = str(e)
@@ -287,7 +291,7 @@ def create_app(config_path=None, runner=None) -> Flask:
         label = data.get("label")
         if not label:
             return jsonify(error="label is required"), 400
-        inst = P.start(load(), label, port=data.get("port"))
+        inst = P.start(load(), label, port=data.get("port"), others=data.get("others") or "ask")
         return jsonify(label=inst.label, pid=inst.pid, port=inst.port)
 
     @app.post("/api/stop")

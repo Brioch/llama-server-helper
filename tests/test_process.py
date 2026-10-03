@@ -61,21 +61,76 @@ def test_loading_then_ready(env, monkeypatch):
     assert P.status()[0].state == "running"
 
 
-def test_port_collision_and_second_port(env):
+def test_second_model_needs_a_choice(env, monkeypatch):
+    monkeypatch.setattr(P, "gpu_memory", lambda: None)
     env.models_d.mkdir()
     (env.models_d / "x.yaml").write_text("file: b.gguf\n")
     (env.models_d / "y.yaml").write_text(f"file: b.gguf\nport: {env.port + 1}\n")
     cfg = C.load()
     P.start(cfg, "a")
-    with pytest.raises(C.Error, match="'a' is running on port"):
+    # same port: only replacing is possible
+    with pytest.raises(P.NeedsConfirm) as e:
         P.start(cfg, "x")
-    y = P.start(cfg, "y")
+    assert not e.value.alongside_ok and [i.label for i in e.value.running] == ["a"]
+    assert "same port" in str(e.value)
+    with pytest.raises(C.Error, match="'a' is running on port"):
+        P.start(cfg, "x", others="alongside")
+    # another port: alongside is allowed after confirming
+    with pytest.raises(P.NeedsConfirm) as e:
+        P.start(cfg, "y")
+    assert e.value.alongside_ok and "may exhaust GPU memory" in str(e.value)
+    y = P.start(cfg, "y", others="alongside")
     assert y.port == env.port + 1
     assert wait(lambda: len([s for s in P.status() if s.state == "running"]) == 2)
     with pytest.raises(C.Error, match="several instances"):
         P.stop(cfg)
-    P.stop(cfg, "y")
-    assert [s.instance.label for s in P.status()] == ["a"]
+    # replace stops everything else first
+    x = P.start(cfg, "x", others="replace")
+    assert [s.instance.label for s in P.status() if s.state != "dead"] == ["x"] and x.port == env.port
+    assert not P._pid_alive(y.pid)
+    with pytest.raises(C.Error, match="others must be"):
+        P.start(cfg, "a", others="sure")
+    P.stop(cfg, "x")
+
+
+def test_replace_does_not_stop_anything_when_the_new_model_is_invalid(env, monkeypatch):
+    monkeypatch.setattr(P, "gpu_memory", lambda: None)
+    env.models_d.mkdir()
+    (env.models_d / "x.yaml").write_text("file: b.gguf\n")
+    cfg = C.load()
+    P.start(cfg, "a")
+    cfg.settings.llama_server = "/nonexistent/llama-server"
+    with pytest.raises(C.Error, match="not found"):
+        P.start(cfg, "x", others="replace")
+    assert [s.instance.label for s in P.status() if s.state != "dead"] == ["a"]
+
+
+def test_vram_note(env, monkeypatch):
+    class Run:
+        returncode = 0
+        stdout = "0, NVIDIA GeForce RTX 4090, 21800, 24564\n"
+
+    monkeypatch.setattr(P.shutil, "which", lambda n: "/usr/bin/nvidia-smi" if n == "nvidia-smi" else None)
+    monkeypatch.setattr(P.subprocess, "run", lambda *a, **k: Run)
+    assert P.gpu_memory() == [{"index": 0, "name": "NVIDIA GeForce RTX 4090", "used": 21800 << 20, "total": 24564 << 20}]
+    note = P.vram_note(17 * 2**30)
+    assert "about 17.0 GiB of VRAM" in note and "21.3 GiB of 24.0 GiB (2.7 GiB free)" in note
+    assert "will not fit" in note
+    assert "will not fit" not in P.vram_note(1 << 30)
+    Run.returncode = 9  # driver not reachable
+    assert P.gpu_memory() is None and P.vram_note(None) == ""
+    assert P.vram_note(2**30) == "its weights alone need about 1.0 GiB of VRAM, plus the KV cache"
+
+
+def test_confirm_message_includes_weights(env, monkeypatch):
+    monkeypatch.setattr(P, "gpu_memory", lambda: [{"index": 0, "name": "g", "used": 0, "total": 1 << 20}])
+    (env.models_dir / "b.gguf").write_bytes(b"w" * (3 << 20))
+    env.models_d.mkdir()
+    (env.models_d / "y.yaml").write_text(f"file: b.gguf\nport: {env.port + 1}\n")
+    cfg = C.load()
+    P.start(cfg, "a")
+    with pytest.raises(P.NeedsConfirm, match="about 3 MiB of VRAM.*will not fit"):
+        P.start(cfg, "y")
     P.stop(cfg, "a")
 
 

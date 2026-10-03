@@ -106,7 +106,7 @@ Unset fields are not passed, so llama-server's own defaults apply. Each field is
 llama-helper [--config PATH] [--runner native|docker|podman] COMMAND
   init    [--models-dir D] [--runner R]
   list    [--json]
-  start   LABEL [--port N] [--no-wait] [--foreground]
+  start   LABEL [--port N] [--no-wait] [--foreground] [--replace | --alongside]
   stop    [LABEL] [--timeout S]
   status  [--json] [--clear]
   logs    LABEL [-n N] [-f]
@@ -123,8 +123,10 @@ llama-helper [--config PATH] [--runner native|docker|podman] COMMAND
 
 `start` runs the server detached, logs to `$XDG_STATE_HOME/llama-server-helper/logs/<label>.log`
 and waits until `/health` answers. State lives in `instances/<label>.json` next to the logs, so the
-CLI and the web UI always agree, even after restarting either. One instance per port; a model with
-its own `port:` can run alongside another.
+CLI and the web UI always agree, even after restarting either. Starting a model while another runs
+asks first, showing the new model's weight size and the GPU's free memory (from `nvidia-smi` when
+available): stop the running model and start this one, or, when the ports differ, start alongside.
+In scripts, pass `--replace` or `--alongside`.
 
 A model that exits before becoming healthy stays listed by `status` (and on its card in the web
 UI) with its last log lines until it is started again or cleared with `status --clear`.
