@@ -1,9 +1,11 @@
 """Flask web UI. Imports the core directly; state comes from process.status()."""
 
 import io
+import json
 import re
 import shlex
 import threading
+import time
 import uuid
 
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, url_for
@@ -15,6 +17,7 @@ from . import process as P
 from . import runner as R
 
 JOBS: dict[str, dict] = {}
+EVENTS_INTERVAL = 10  # seconds between status checks of /api/events
 
 
 def _pull_job(job: dict, cfg: C.Config, repo_id: str, filename: str, label: str | None) -> None:
@@ -311,6 +314,22 @@ def create_app(config_path=None, runner=None) -> Flask:
     @app.get("/api/status")
     def api_status():
         return jsonify(status_json())
+
+    @app.get("/api/events")
+    def api_events():
+        """Server-sent events: the status_json() payload, sent when it changes."""
+        def stream():
+            last, quiet = None, 0
+            while True:
+                data = json.dumps(status_json())
+                if data != last:
+                    yield f"data: {data}\n\n"
+                    last, quiet = data, 0
+                elif (quiet := quiet + 1) >= 3:
+                    yield ": keep-alive\n\n"  # lets a closed tab's thread notice and end
+                    quiet = 0
+                time.sleep(EVENTS_INTERVAL)
+        return Response(stream(), mimetype="text/event-stream", headers={"Cache-Control": "no-cache"})
 
     @app.post("/api/start")
     def api_start():

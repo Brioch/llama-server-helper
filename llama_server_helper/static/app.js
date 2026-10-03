@@ -298,8 +298,7 @@ document.addEventListener('click', async e => {
 });
 
 if (document.getElementById('models')) {
-  poll();
-  setInterval(poll, 3000);
+  new EventSource('/api/events').onmessage = e => applyStatus(JSON.parse(e.data));
   resumeFinds();
 }
 

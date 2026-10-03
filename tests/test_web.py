@@ -295,3 +295,18 @@ def test_reload_changed_config(env, client):
     assert client.get("/api/status").get_json()["instances"][0]["config_changed"] is False
     assert client.post("/api/stop", json={"label": "x"}).status_code == 200
     assert client.post("/api/restart", json={"label": "x"}).status_code == 400  # not running, like /api/stop
+
+
+def test_events_stream(env, client, monkeypatch):
+    from llama_server_helper import web
+    monkeypatch.setattr(web, "EVENTS_INTERVAL", 0.1)
+    r = client.get("/api/events")
+    assert r.mimetype == "text/event-stream"
+    chunks = iter(r.response)
+    first = next(chunks).decode()
+    assert first.startswith("data: ") and json.loads(first[6:]) == {"instances": [], "exited": []}
+    assert client.post("/api/start", json={"label": "a"}).status_code == 200
+    nxt = next(c.decode() for c in chunks if c.startswith(b"data: "))
+    assert json.loads(nxt[6:])["instances"][0]["label"] == "a"
+    r.close()
+    assert client.post("/api/stop", json={"label": "a"}).status_code == 200
