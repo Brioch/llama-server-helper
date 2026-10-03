@@ -18,6 +18,71 @@ from . import runner as R
 
 JOBS: dict[str, dict] = {}
 EVENTS_INTERVAL = 10  # seconds between status checks of /api/events
+KEEP_ALIVE = 30  # seconds of silence before a stream sends a comment, so a closed tab's thread ends
+LOG_LINES = 200
+FOLLOW_INTERVAL = 1  # seconds between checks of a followed log or job
+
+# Bumped by web actions that change the status, so /api/events sends the change at once.
+_changed = threading.Condition()
+_generation = 0
+
+
+def _bump() -> None:
+    global _generation
+    with _changed:
+        _generation += 1
+        _changed.notify_all()
+
+
+def _event(data) -> str:
+    return f"data: {json.dumps(data)}\n\n"
+
+
+def _sse(snapshot, wait, done=None):
+    """Yield snapshot() as server-sent events when it changes, calling wait() between checks."""
+    last, sent = None, time.monotonic()
+    while True:
+        data = snapshot()
+        text = _event(data)
+        if text != last:
+            yield text
+            last, sent = text, time.monotonic()
+            if done and done(data):
+                return
+        elif time.monotonic() - sent >= KEEP_ALIVE:
+            yield ": keep-alive\n\n"
+            sent = time.monotonic()
+        wait()
+
+
+def _log_stream(path):
+    """The log's last LOG_LINES lines, then whole new lines as they are written."""
+    pos, sent = None, time.monotonic()
+    while True:
+        size = path.stat().st_size if path.is_file() else 0
+        if pos is None or size < pos:  # first event, or a new start rewrote the log
+            data = path.read_bytes() if size else b""
+            pos = data.rfind(b"\n") + 1
+            lines = data[:pos].decode(errors="replace").splitlines(keepends=True)
+            yield _event({"reset": True, "text": "".join(lines[-LOG_LINES:])})
+            sent = time.monotonic()
+        elif size > pos:
+            with open(path, "rb") as f:
+                f.seek(pos)
+                chunk = f.read(size - pos)
+            end = chunk.rfind(b"\n") + 1  # whole lines only
+            if end:
+                pos += end
+                yield _event({"text": chunk[:end].decode(errors="replace")})
+                sent = time.monotonic()
+        if time.monotonic() - sent >= KEEP_ALIVE:
+            yield ": keep-alive\n\n"
+            sent = time.monotonic()
+        time.sleep(FOLLOW_INTERVAL)
+
+
+def _stream(gen) -> Response:
+    return Response(gen, mimetype="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
 def _pull_job(job: dict, cfg: C.Config, repo_id: str, filename: str, label: str | None) -> None:
@@ -318,18 +383,15 @@ def create_app(config_path=None, runner=None) -> Flask:
     @app.get("/api/events")
     def api_events():
         """Server-sent events: the status_json() payload, sent when it changes."""
-        def stream():
-            last, quiet = None, 0
-            while True:
-                data = json.dumps(status_json())
-                if data != last:
-                    yield f"data: {data}\n\n"
-                    last, quiet = data, 0
-                elif (quiet := quiet + 1) >= 3:
-                    yield ": keep-alive\n\n"  # lets a closed tab's thread notice and end
-                    quiet = 0
-                time.sleep(EVENTS_INTERVAL)
-        return Response(stream(), mimetype="text/event-stream", headers={"Cache-Control": "no-cache"})
+        seen = _generation
+
+        def wait():
+            nonlocal seen
+            with _changed:
+                _changed.wait_for(lambda: _generation != seen, EVENTS_INTERVAL)
+                seen = _generation
+
+        return _stream(_sse(status_json, wait))
 
     @app.post("/api/start")
     def api_start():
@@ -338,6 +400,7 @@ def create_app(config_path=None, runner=None) -> Flask:
         if not label:
             return jsonify(error="label is required"), 400
         inst = P.start(load(), label, port=data.get("port"), others=data.get("others") or "ask")
+        _bump()
         return jsonify(label=inst.label, pid=inst.pid, port=inst.port)
 
     @app.post("/api/restart")
@@ -347,17 +410,22 @@ def create_app(config_path=None, runner=None) -> Flask:
         if not label:
             return jsonify(error="label is required"), 400
         inst = P.restart(load(), label)
+        _bump()
         return jsonify(label=inst.label, pid=inst.pid, port=inst.port)
 
     @app.post("/api/stop")
     def api_stop():
         data = request.get_json(silent=True) or {}
-        return jsonify(stopped=P.stop(load(), data.get("label") or None))
+        stopped = P.stop(load(), data.get("label") or None)
+        _bump()
+        return jsonify(stopped=stopped)
 
     @app.post("/api/dismiss")
     def api_dismiss():
         data = request.get_json(silent=True) or {}
-        return jsonify(cleared=P.dismiss(data.get("label") or None))
+        cleared = P.dismiss(data.get("label") or None)
+        _bump()
+        return jsonify(cleared=cleared)
 
     @app.post("/api/models/<label>/delete")
     def api_delete(label):
@@ -383,6 +451,12 @@ def create_app(config_path=None, runner=None) -> Flask:
         n = min(int(request.args.get("n", 200)), 5000)
         return Response(P.tail_log(label, n), mimetype="text/plain")
 
+    @app.get("/api/logs/<label>/events")
+    def api_log_events(label):
+        if not C.LABEL_RE.match(label):
+            abort(404)
+        return _stream(_log_stream(P.log_path(label)))
+
     @app.post("/api/pull")
     def api_pull():
         data = request.get_json(silent=True) or {}
@@ -392,5 +466,11 @@ def create_app(config_path=None, runner=None) -> Flask:
     @app.get("/api/jobs/<job_id>")
     def api_job(job_id):
         return jsonify(JOBS.get(job_id) or abort(404))
+
+    @app.get("/api/jobs/<job_id>/events")
+    def api_job_events(job_id):
+        """The job's progress every FOLLOW_INTERVAL, ending with its final state."""
+        job = JOBS.get(job_id) or abort(404)
+        return _stream(_sse(lambda: dict(job), lambda: time.sleep(FOLLOW_INTERVAL), done=lambda j: j["state"] != "running"))
 
     return app

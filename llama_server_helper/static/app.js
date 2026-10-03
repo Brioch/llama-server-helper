@@ -65,32 +65,41 @@ function applyStatus(data) {
   });
 }
 
-async function poll() {
-  try { applyStatus(await api('/api/status')); } catch (e) { /* server away; keep last state */ }
-}
+const logStreams = new Map();
 
-const logTimers = new Map();
-
-async function refreshLog(card) {
-  const label = card.dataset.label;
-  const pre = card.querySelector('[data-role=log]');
-  const res = await fetch(`/api/logs/${encodeURIComponent(label)}?n=200`);
-  pre.textContent = await res.text();
-  pre.scrollTop = pre.scrollHeight;
-}
-
+// Follows the log over server-sent events: the last lines first, then new lines as they are written.
 function toggleLog(card) {
   const pre = card.querySelector('[data-role=log]');
   const label = card.dataset.label;
-  if (logTimers.has(label)) {
-    clearInterval(logTimers.get(label));
-    logTimers.delete(label);
+  if (logStreams.has(label)) {
+    logStreams.get(label).close();
+    logStreams.delete(label);
     pre.hidden = true;
     return;
   }
   pre.hidden = false;
-  refreshLog(card);
-  logTimers.set(label, setInterval(() => refreshLog(card), 3000));
+  pre.textContent = '';
+  const events = new EventSource(`/api/logs/${encodeURIComponent(label)}/events`);
+  events.onmessage = e => {
+    const d = JSON.parse(e.data);
+    pre.textContent = (d.reset ? d.text : pre.textContent + d.text).split('\n').slice(-1000).join('\n');
+    pre.scrollTop = pre.scrollHeight;
+  };
+  logStreams.set(label, events);
+}
+
+// Resolves with a job's final state; onUpdate gets each progress event before that.
+function followJob(jobId, onUpdate) {
+  return new Promise((resolve, reject) => {
+    const events = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+    events.onmessage = e => {
+      const j = JSON.parse(e.data);
+      if (j.state === 'running') { onUpdate(j); return; }
+      events.close();
+      resolve(j);
+    };
+    events.onerror = () => { events.close(); reject(new Error('lost the connection to the server')); };
+  });
 }
 
 async function toggleCommand(card) {
@@ -113,7 +122,6 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 const gib = b => (b / 1073741824).toFixed(1) + ' GiB';
 
 function renderFind(panel, r, jobId) {
@@ -158,19 +166,14 @@ async function trackFind(card, jobId) {
   panel.hidden = false;
   if (btn) btn.disabled = true;
   try {
-    for (;;) {
-      const j = await api(`/api/jobs/${jobId}`);
-      if (j.state === 'done') { renderFind(panel, j.result, jobId); break; }
-      if (j.state === 'error') {
-        panel.replaceChildren(el('div', {className: 'find-head'}, el('span', {textContent: `error: ${j.error}`}), closeButton(jobId)));
-        break;
-      }
+    const j = await followJob(jobId, j => {
       status.textContent = j.phase === 'hashing' && j.total
         ? `several repos match; hashing ${j.detail}: ${Math.floor(100 * j.done / j.total)}%`
         : j.phase === 'listing' ? `checking ${j.detail} (${j.done}/${j.total})`
         : j.phase === 'searching' ? `searching Hugging Face for "${j.detail}"…` : 'starting…';
-      await sleep(1000);
-    }
+    });
+    if (j.state === 'done') renderFind(panel, j.result, jobId);
+    else panel.replaceChildren(el('div', {className: 'find-head'}, el('span', {textContent: `error: ${j.error}`}), closeButton(jobId)));
   } catch (err) {
     status.textContent = `error: ${err.message}`;
   }
@@ -294,7 +297,6 @@ document.addEventListener('click', async e => {
     showMsg(err.message);
     btn.disabled = false;
   }
-  poll();
 });
 
 if (document.getElementById('models')) {
@@ -307,24 +309,17 @@ if (job) {
   const bar = job.querySelector('[data-role=bar]');
   const text = job.querySelector('[data-role=text]');
   const fmt = b => (b / 1048576).toFixed(0) + ' MiB';
-  const tick = async () => {
-    try {
-      const j = await api(`/api/jobs/${encodeURIComponent(job.dataset.job)}`);
-      if (j.total) bar.value = 100 * j.done / j.total;
-      if (j.state === 'running') {
-        text.textContent = j.total ? `${fmt(j.done)} / ${fmt(j.total)}` : 'downloading…';
-        setTimeout(tick, 1000);
-      } else if (j.state === 'done') {
-        bar.value = 100;
-        text.textContent = `done: ${j.path}`;
-      } else {
-        text.textContent = `error: ${j.error}`;
-      }
-    } catch (err) {
-      text.textContent = err.message;
+  followJob(job.dataset.job, j => {
+    if (j.total) bar.value = 100 * j.done / j.total;
+    text.textContent = j.total ? `${fmt(j.done)} / ${fmt(j.total)}` : 'downloading…';
+  }).then(j => {
+    if (j.state === 'done') {
+      bar.value = 100;
+      text.textContent = `done: ${j.path}`;
+    } else {
+      text.textContent = `error: ${j.error}`;
     }
-  };
-  tick();
+  }).catch(err => { text.textContent = err.message; });
 }
 
 const listBtn = document.getElementById('list-files');

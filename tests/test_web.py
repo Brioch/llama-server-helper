@@ -297,16 +297,57 @@ def test_reload_changed_config(env, client):
     assert client.post("/api/restart", json={"label": "x"}).status_code == 400  # not running, like /api/stop
 
 
+def _data(chunks) -> dict:
+    return json.loads(next(c.decode() for c in chunks if c.startswith(b"data: "))[6:])
+
+
 def test_events_stream(env, client, monkeypatch):
     from llama_server_helper import web
-    monkeypatch.setattr(web, "EVENTS_INTERVAL", 0.1)
+    monkeypatch.setattr(web, "EVENTS_INTERVAL", 30)  # only a web action can wake it in time
     r = client.get("/api/events")
     assert r.mimetype == "text/event-stream"
     chunks = iter(r.response)
-    first = next(chunks).decode()
-    assert first.startswith("data: ") and json.loads(first[6:]) == {"instances": [], "exited": []}
+    assert _data(chunks) == {"instances": [], "exited": []}
     assert client.post("/api/start", json={"label": "a"}).status_code == 200
-    nxt = next(c.decode() for c in chunks if c.startswith(b"data: "))
-    assert json.loads(nxt[6:])["instances"][0]["label"] == "a"
-    r.close()
+    t = time.monotonic()
+    assert _data(chunks)["instances"][0]["label"] == "a"
     assert client.post("/api/stop", json={"label": "a"}).status_code == 200
+    assert _data(chunks)["instances"] == []
+    assert time.monotonic() - t < 5
+    r.close()
+
+
+def test_log_stream(env, client, monkeypatch):
+    from llama_server_helper import web
+    monkeypatch.setattr(web, "FOLLOW_INTERVAL", 0.05)
+    log = P.log_path("x")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("".join(f"line {i}\n" for i in range(300)) + "partial")
+    r = client.get("/api/logs/x/events")
+    chunks = iter(r.response)
+    first = _data(chunks)
+    assert first["reset"] and first["text"].startswith("line 100\n") and first["text"].endswith("line 299\n")
+    with open(log, "a") as f:
+        f.write(" done\nnext\n")
+    assert _data(chunks) == {"text": "partial done\nnext\n"}
+    log.write_text("restarted\n")  # a new start rewrites the log
+    assert _data(chunks) == {"reset": True, "text": "restarted\n"}
+    r.close()
+    assert client.get("/api/logs/..%2Fx/events").status_code == 404
+
+
+def test_job_stream(env, client, monkeypatch):
+    from llama_server_helper import web
+    monkeypatch.setattr(web, "FOLLOW_INTERVAL", 0.05)
+    web.JOBS["j1"] = job = {"id": "j1", "state": "running", "done": 1, "total": 4}
+    try:
+        chunks = iter(client.get("/api/jobs/j1/events").response)
+        assert _data(chunks)["done"] == 1
+        job.update(done=3)
+        assert _data(chunks)["done"] == 3
+        job.update(state="done", done=4)
+        assert _data(chunks)["state"] == "done"
+        assert next(chunks, None) is None  # the stream ends with the job
+    finally:
+        del web.JOBS["j1"]
+    assert client.get("/api/jobs/nope/events").status_code == 404
