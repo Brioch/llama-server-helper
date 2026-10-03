@@ -355,6 +355,16 @@ if (listBtn) {
   });
 }
 
+const copyFrom = document.getElementById('copy-from');
+if (copyFrom) {
+  const sources = JSON.parse(document.getElementById('copy-data').textContent);
+  copyFrom.addEventListener('change', () => {
+    const src = sources[copyFrom.value];
+    if (!src) return;
+    for (const [k, v] of Object.entries(src)) copyFrom.form.elements[k].value = v;
+  });
+}
+
 let applyFilters = () => {};
 
 function setStar(card, on) {

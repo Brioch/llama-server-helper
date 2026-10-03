@@ -1,4 +1,6 @@
+import json
 import os
+import re
 import shutil
 import signal
 import time
@@ -250,3 +252,15 @@ def test_favorites_web(env, client):
     assert cfg.models["x2"].favorite and "x" not in cfg.favorites
     assert client.post("/api/models/big/favorite", json={"on": False}).get_json() == {"favorite": False}
     assert C.load().favorites == ["x2"]
+
+
+def test_copy_config_sources(env, client):
+    env.models_d.mkdir()
+    (env.models_d / "x.yaml").write_text("file: b.gguf\ndescription: hi\nctx_size: 8\njinja: true\nextra_args: [-a, b]\n")
+    html = client.get("/add").get_data(as_text=True)
+    assert 'id="copy-from"' in html and "<option>x</option>" in html and "<option>a</option>" in html
+    data = json.loads(re.search(r'id="copy-data">(.*?)</script>', html).group(1))
+    assert data["x"]["ctx_size"] == 8 and data["x"]["jinja"] == "true" and data["x"]["extra_args"] == "-a b"
+    assert data["x"]["temperature"] == "" and set(data["x"]) == set(C.FIELDS) | {"extra_args"}
+    html = client.get("/edit/x").get_data(as_text=True)
+    assert "<option>x</option>" not in html and "<option>a</option>" in html

@@ -232,8 +232,14 @@ def create_app(config_path=None, runner=None) -> Flask:
 
     def model_form(cfg: C.Config, editing: C.Model | None):
         form = request.form if request.method == "POST" else (_prefill(editing) if editing else request.args)
+        keys = list(C.FIELDS) + ["extra_args"]
+        copy_sources = {}
+        for m in cfg.models.values():
+            if editing is None or m.label != editing.label:
+                p = _prefill(m)
+                copy_sources[m.label] = {k: p.get(k, "") for k in keys}  # "" clears: copy replaces
         ctx = {"cfg": cfg, "fields": C.FIELDS, "files": C.discover(cfg.settings.models_dir),
-               "form": form, "editing": editing, "hints": _hints(cfg.model_defaults)}
+               "form": form, "editing": editing, "hints": _hints(cfg.model_defaults), "copy_sources": copy_sources}
         if request.method == "POST":
             entry = {k: v for k, v in request.form.items() if v != "" and k != "force"}
             try:

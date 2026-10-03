@@ -9,6 +9,11 @@
 {% endif %}
 {% if error %}<div class="card error-card">{{ error }}</div>{% endif %}
 <form method="post" class="card form">
+  {% if copy_sources %}
+  <label>Copy config from <select id="copy-from"><option value="">—</option>{% for l in copy_sources %}<option>{{ l }}</option>{% endfor %}</select>
+    <small class="dim">fills the llama-server parameters below; file, label and description are kept</small></label>
+  <script type="application/json" id="copy-data">{{ copy_sources | tojson }}</script>
+  {% endif %}
   <label>File <input name="file" list="ggufs" required value="{{ form.get('file', '') }}" placeholder="model.gguf (relative to models_dir)"></label>
   <datalist id="ggufs">{% for f in files %}<option value="{{ f }}">{% endfor %}</datalist>
   <label>Label <input name="label" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" value="{{ form.get('label', '') }}"></label>
