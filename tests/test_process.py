@@ -125,12 +125,16 @@ def test_vram_note(env, monkeypatch):
 def test_confirm_message_includes_weights(env, monkeypatch):
     monkeypatch.setattr(P, "gpu_memory", lambda: [{"index": 0, "name": "g", "used": 0, "total": 1 << 20}])
     (env.models_dir / "b.gguf").write_bytes(b"w" * (3 << 20))
+    (env.models_dir / "style-lora.gguf").write_bytes(b"w" * (2 << 20))
     env.models_d.mkdir()
     (env.models_d / "y.yaml").write_text(f"file: b.gguf\nport: {env.port + 1}\n")
+    (env.models_d / "z.yaml").write_text(f"file: b.gguf\nlora: style-lora.gguf\nport: {env.port + 1}\n")
     cfg = C.load()
     P.start(cfg, "a")
     with pytest.raises(P.NeedsConfirm, match="about 3 MiB of VRAM.*will not fit"):
         P.start(cfg, "y")
+    with pytest.raises(P.NeedsConfirm, match="about 5 MiB of VRAM"):  # base + LoRA
+        P.start(cfg, "z")
     P.stop(cfg, "a")
 
 
@@ -213,3 +217,15 @@ def test_container_stop_path(env, monkeypatch):
     cfg.settings.runner = "podman"
     assert P.stop(cfg, "zzz") == "zzz"
     assert calls[-2:] == [("stop", "llamacpp-zzz"), ("rm", "llamacpp-zzz")]
+
+
+def test_lora_checks(env):
+    from gguf_builder import lora_like
+    lora_like(env.models_dir / "style-lora.gguf")
+    env.models_d.mkdir()
+    (env.models_d / "nolora.yaml").write_text("file: b.gguf\nlora: gone.gguf\n")
+    cfg = C.load()
+    with pytest.raises(C.Error, match="is a LoRA adapter, not a model"):
+        P.start(cfg, "style-lora")
+    with pytest.raises(C.Error, match="LoRA file 'gone.gguf' not found"):
+        P.start(cfg, "nolora")

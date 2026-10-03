@@ -56,6 +56,7 @@
           {% if info.variant %}<span class="badge variant" title="{{ info.lineage[-1].relation }} of {{ info.base_model }}">{{ info.lineage[-1].relation }}: {{ info.variant.split('/')[-1] }}</span>{% endif %}
           {% if info.task %}<span class="badge" title="Hugging Face pipeline tag">{{ info.task }}</span>{% endif %}
           {% if info.size_label %}<span class="badge" title="{{ '{:,}'.format(info.params) if info.params else '' }} parameters">{{ info.size_label }}</span>{% endif %}
+          {% if info.adapter %}<span class="badge tag" title="adapter file: start it through a model that uses it as lora">LoRA adapter</span>{% endif %}
           {% if info.quant %}<span class="badge">{{ info.quant }}</span>{% endif %}
           {% if info.disk %}<span class="badge">{{ info.disk | bytes }}</span>{% endif %}
           {% if info.ctx_train %}<span class="badge" title="training context length">ctx {{ info.ctx_train | ctx }}</span>{% endif %}
@@ -68,7 +69,8 @@
         </div>
       </div>
       <div class="actions">
-        <button class="btn btn-start" data-action="start" {% if st %}disabled{% endif %}>Start</button>
+        {% if info.adapter %}<a class="btn btn-ghost" href="{{ url_for('add', lora=m.file) }}">Use with a base model</a>
+        {% else %}<button class="btn btn-start" data-action="start" {% if st %}disabled{% endif %}>Start</button>{% endif %}
         <button class="btn btn-stop" data-action="stop" {% if not st %}hidden{% endif %}>Stop</button>
         <button class="btn btn-ghost" data-action="logs">Logs</button>
         <button class="btn btn-ghost" data-action="command">Command</button>

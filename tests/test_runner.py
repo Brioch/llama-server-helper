@@ -42,3 +42,13 @@ def test_empty_gpu_args_and_missing_engine(env, monkeypatch):
     cfg.settings.llama_server = "nope"
     with pytest.raises(C.Error, match="llama-server binary 'nope' not found"):
         R.command(cfg, cfg.models["a"])
+
+
+def test_lora_args(env, which):
+    cfg = C.load()
+    m = C.Model(label="x", file="a.gguf", lora="style.gguf")
+    assert R.command(cfg, m, runner="docker")[-2:] == ["--lora", "/models/style.gguf"]
+    m.lora_scale = 0.5
+    assert R.command(cfg, m)[-2:] == ["--lora-scaled", f"{env.models_dir / 'style.gguf'}:0.5"]
+    m.lora = None  # a scale alone does nothing
+    assert "--lora-scaled" not in R.command(cfg, m)

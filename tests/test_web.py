@@ -264,3 +264,20 @@ def test_copy_config_sources(env, client):
     assert data["x"]["temperature"] == "" and set(data["x"]) == set(C.FIELDS) | {"extra_args"}
     html = client.get("/edit/x").get_data(as_text=True)
     assert "<option>x</option>" not in html and "<option>a</option>" in html
+
+
+def test_lora_adapter_card_and_form(env, client):
+    from gguf_builder import lora_like
+    lora_like(env.models_dir / "style-lora.gguf")
+    html = client.get("/").get_data(as_text=True)
+    card = html[html.index('data-label="style-lora"'):]
+    card = card[:card.index('data-role="log"')]
+    assert "LoRA adapter" in card and 'data-action="start"' not in card
+    assert 'href="/add?lora=style-lora.gguf"' in card
+    html = client.get("/add?lora=style-lora.gguf").get_data(as_text=True)
+    assert 'name="lora" value="style-lora.gguf"' in html and 'list="loras"' in html
+    ggufs = html[html.index('<datalist id="ggufs">'):html.index('<datalist id="loras">')]
+    assert "style-lora.gguf" not in ggufs and "a.gguf" in ggufs
+    r = client.post("/add", data={"file": "b.gguf", "label": "b-style", "lora": "style-lora.gguf", "lora_scale": "0.8"})
+    assert r.status_code == 302
+    assert (env.models_d / "b-style.yaml").read_text() == "file: b.gguf\nlabel: b-style\nlora: style-lora.gguf\nlora_scale: 0.8\n"

@@ -18,10 +18,10 @@ FILE_TYPES = {
 }
 QUANT_RE = re.compile(r"(?<![A-Za-z0-9])((?:UD-)?(?:IQ\d_[A-Z]+|Q\d_K(?:_[A-Z]+)?|Q\d_\d|BF16|F16|F32|MXFP4(?:_MOE)?|TQ\d_\d))(?![A-Za-z0-9])", re.I)
 SIZE_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)B(?:-A\d+(?:\.\d+)?B)?(?![A-Za-z0-9])", re.I)
-WANTED = re.compile(r"^general\.(architecture|basename|size_label|file_type)$|\.(context_length|expert_count)$"
+WANTED = re.compile(r"^general\.(architecture|basename|size_label|file_type|type)$|^adapter\.type$|\.(context_length|expert_count)$"
                     r"|^general\.base_model\.0\.repo_url$|^general\.source\.(url|huggingface\.repository)$")
 HF_URL_RE = re.compile(r"^https?://huggingface\.co/([\w.-]+/[\w.-]+)")
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 SIZE_BUCKETS = [(4e9, "<4B"), (14e9, "4-14B"), (40e9, "14-40B"), (100e9, "40-100B"), (float("inf"), "100B+")]
 
 _SCALAR = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
@@ -147,7 +147,7 @@ def base_repo(meta: dict) -> str | None:
 def _compute(files: list[Path]) -> dict:
     info = {"disk": sum(p.stat().st_size for p in files), "arch": None, "family": None, "size_label": None,
             "params": None, "quant": None, "ctx_train": None, "experts": None, "from_header": False,
-            "family_source": "filename", "base_model": None}
+            "family_source": "filename", "base_model": None, "adapter": None}
     guess = _from_name(files[0].name)
     try:
         meta, params = read_header(files[0])
@@ -169,6 +169,7 @@ def _compute(files: list[Path]) -> dict:
         quant=guess["quant"] or FILE_TYPES.get(ftype),
         ctx_train=meta.get(f"{arch}.context_length"),
         experts=meta.get(f"{arch}.expert_count"),
+        adapter=(meta.get("adapter.type") or "adapter") if meta.get("general.type") == "adapter" else None,  # e.g. "lora"
         from_header=True,
     )
     return info

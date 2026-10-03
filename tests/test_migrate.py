@@ -132,3 +132,8 @@ def test_normalize_reparses_extra_args(env, capsys):
     assert yaml.safe_load((env.models_d / "x.yaml").read_text()) == {
         "file": "b.gguf", "ctx_size": 8, "extra_args": ["--foo"], "kv_unified": True, "ctx_checkpoints": 8}
     assert main(["migrate"]) == 0 and "up to date" in capsys.readouterr().out
+
+
+def test_parse_lora():
+    assert parse_params("--lora a.gguf") == {"lora": "a.gguf"}
+    assert parse_params("--lora-scaled a.gguf:0.5") == {"extra_args": ["--lora-scaled", "a.gguf:0.5"]}

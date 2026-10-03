@@ -11,7 +11,7 @@
   {% elif kind == 'float' %}
     <input name="{{ name }}" type="number" step="any" value="{{ form.get(name, '') }}" placeholder="{{ hint if hint is not none else '' }}">
   {% else %}
-    <input name="{{ name }}" value="{{ form.get(name, '') }}" placeholder="{{ hint if hint is not none else '' }}">
+    <input name="{{ name }}" value="{{ form.get(name, '') }}" placeholder="{{ hint if hint is not none else '' }}"{% if name == 'lora' and loras %} list="loras"{% endif %}>
   {% endif %}
   </label>
 {% endfor %}

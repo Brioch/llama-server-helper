@@ -41,7 +41,8 @@ function applyStatus(data) {
     state.hidden = !inst;
     state.textContent = inst ? inst.state : '';
     card.classList.toggle('active', !!inst);
-    card.querySelector('[data-action=start]').disabled = !!inst;
+    const start = card.querySelector('[data-action=start]');
+    if (start) start.disabled = !!inst;  // LoRA adapter cards have no Start
     card.querySelector('[data-action=stop]').hidden = !inst;
 
     const links = card.querySelector('[data-role=links]');

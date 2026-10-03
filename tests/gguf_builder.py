@@ -42,3 +42,8 @@ def qwen_like(path, *, basename="Qwen3.6", size_label="27B", file_type=25, ctx=2
         "tokenizer.ggml.token_type": [1] * 2000,
         "general.ignored_flag": True,
     }, [("token_embd.weight", (4096, 1000)), ("blk.0.attn_q.weight", (4096, 4096))])
+
+
+def lora_like(path):
+    write_gguf(path, {"general.architecture": "qwen3", "general.type": "adapter", "adapter.type": "lora"},
+               [("blk.0.attn_q.weight.lora_a", (4096, 16)), ("blk.0.attn_q.weight.lora_b", (16, 4096))])

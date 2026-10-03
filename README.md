@@ -63,6 +63,10 @@ The tool never rewrites `config.yaml`. It writes `models.d/<label>.yaml` (one pe
 A label defined twice is an error. A file referenced by an entry is no longer listed as discovered,
 and several labels can point at the same file with different parameters.
 
+LoRA adapters (GGUF files whose header says `general.type: adapter`) are listed but can't be started
+alone. To use one, add a model whose `file` is the base model and whose `lora` is the adapter. In the
+web UI, the adapter's card has a "Use with a base model" button for this.
+
 ### Model entry
 
 ```yaml
@@ -93,6 +97,8 @@ jinja: true                      # --jinja
 reasoning: "on"                  # --reasoning on|off|auto (quote on/off in YAML)
 chat_template: ""                # --chat-template
 mmproj: mmproj-f16.gguf          # --mmproj, relative to models_dir
+lora: my-style-lora.gguf         # --lora, relative to models_dir
+lora_scale: 0.8                  # with lora: --lora-scaled FILE:0.8
 threads: 16                      # --threads
 extra_args: "--cache-ram 4096"   # anything else, string or list
 ```

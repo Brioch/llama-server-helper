@@ -238,7 +238,10 @@ def create_app(config_path=None, runner=None) -> Flask:
             if editing is None or m.label != editing.label:
                 p = _prefill(m)
                 copy_sources[m.label] = {k: p.get(k, "") for k in keys}  # "" clears: copy replaces
-        ctx = {"cfg": cfg, "fields": C.FIELDS, "files": C.discover(cfg.settings.models_dir),
+        files = C.discover(cfg.settings.models_dir)
+        headers = G.infos(cfg.settings.models_dir, files)
+        loras = [f for f in files if headers.get(f, {}).get("adapter")]
+        ctx = {"cfg": cfg, "fields": C.FIELDS, "files": [f for f in files if f not in loras], "loras": loras,
                "form": form, "editing": editing, "hints": _hints(cfg.model_defaults), "copy_sources": copy_sources}
         if request.method == "POST":
             entry = {k: v for k, v in request.form.items() if v != "" and k != "force"}

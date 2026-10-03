@@ -246,7 +246,9 @@ def _confirm_others(cfg: Config, label: str, port: int, others_live: list[Instan
         msg = f"{names} {verb} already running. '{label}' uses the same port {port}, so it can only replace it"
     else:
         msg = f"{names} {verb} already running. Running '{label}' as well may exhaust GPU memory"
-    weights = infos(cfg.settings.models_dir, [cfg.get(label).file]).get(cfg.get(label).file, {}).get("disk")
+    m = cfg.get(label)
+    files = [m.file] + ([m.lora] if m.lora else [])
+    weights = sum(i.get("disk") or 0 for i in infos(cfg.settings.models_dir, files).values()) or None
     note = vram_note(weights)
     return NeedsConfirm(f"{msg}: {note}." if note else f"{msg}.", others_live, alongside_ok=not same_port)
 
@@ -262,6 +264,11 @@ def prepare(cfg: Config, label: str, runner: str | None = None, port: int | None
     model = cfg.get(label)
     if not model.exists:
         raise Error(f"model file '{model.file}' not found in {cfg.settings.models_dir}")
+    from .gguf import infos
+    if infos(cfg.settings.models_dir, [model.file]).get(model.file, {}).get("adapter"):
+        raise Error(f"'{model.file}' is a LoRA adapter, not a model; add a model with a base file and lora: {model.file}")
+    if model.lora and not (cfg.settings.models_dir / model.lora).is_file():
+        raise Error(f"LoRA file '{model.lora}' not found in {cfg.settings.models_dir}")
     runner = runner or cfg.settings.runner
     port = port or model.port or cfg.settings.port
     live = [st.instance for st in status() if st.state != "dead"]

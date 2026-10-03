@@ -71,3 +71,11 @@ def test_buckets_and_formatting():
     assert G.format_params(27_300_000_000) == "27B" and G.format_params(1_500_000_000) == "1.5B"
     assert G.human_bytes(16 * 2**30) == "16.0 GiB" and G.human_bytes(500 * 2**20) == "500 MiB"
     assert G._from_name("Qwen3-30B-A3B-IQ4_XS.gguf")["size_label"] == "30B-A3B"
+
+
+def test_lora_adapter_detected(env):
+    from gguf_builder import lora_like
+    lora_like(env.models_dir / "style-lora.gguf")
+    qwen_like(env.models_dir / "base.gguf")
+    out = G.infos(env.models_dir, ["style-lora.gguf", "base.gguf"])
+    assert out["style-lora.gguf"]["adapter"] == "lora" and out["base.gguf"]["adapter"] is None

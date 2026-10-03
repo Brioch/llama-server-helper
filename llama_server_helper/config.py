@@ -63,6 +63,8 @@ FIELDS: dict[str, tuple[str, str]] = {
     "reasoning": ("--reasoning", "tristate"),
     "chat_template": ("--chat-template", "str"),
     "mmproj": ("--mmproj", "str"),
+    "lora": ("--lora", "str"),
+    "lora_scale": ("--lora-scaled", "float"),  # emitted with lora as --lora-scaled FILE:SCALE
     "threads": ("--threads", "int"),
     "kv_unified": ("--kv-unified", "bool"),
     "ctx_checkpoints": ("--ctx-checkpoints", "int"),
@@ -107,6 +109,8 @@ class Model:
     reasoning: str | None = None
     chat_template: str | None = None
     mmproj: str | None = None
+    lora: str | None = None
+    lora_scale: float | None = None
     threads: int | None = None
     kv_unified: bool | None = None
     ctx_checkpoints: int | None = None
@@ -223,6 +227,10 @@ def model_args(m: Model, map_path) -> list[str]:
                 args.append(flag)
         elif name == "mmproj":
             args += [flag, map_path(v)]
+        elif name == "lora":
+            args += ["--lora-scaled", f"{map_path(v)}:{m.lora_scale}"] if m.lora_scale is not None else [flag, map_path(v)]
+        elif name == "lora_scale":
+            continue
         else:
             args += [flag, str(v)]
     return args + list(m.extra_args)

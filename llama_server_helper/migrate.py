@@ -16,7 +16,8 @@ ALIASES = {"-c": "ctx_size", "-ngl": "n_gpu_layers", "-n": "n_predict", "-np": "
            "--predict": "n_predict", "--temp": "temperature", "--threads": "threads", "-kvu": "kv_unified",
            "--swa-checkpoints": "ctx_checkpoints", "-ctxcp": "ctx_checkpoints", "-mg": "main_gpu", "-ts": "tensor_split", "-sm": "split_mode",
            "-s": "seed"}
-FLAG_TO_FIELD = {**{flag: name for name, (flag, _) in C.FIELDS.items()}, **ALIASES}
+# --lora-scaled takes FILE:SCALE[,...]; leave it in extra_args
+FLAG_TO_FIELD = {**{flag: name for name, (flag, _) in C.FIELDS.items() if name != "lora_scale"}, **ALIASES}
 
 
 def parse_params(params: str) -> dict:
