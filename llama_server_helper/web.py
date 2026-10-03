@@ -71,10 +71,15 @@ def create_app(config_path=None, runner=None) -> Flask:
 
     def status_json() -> dict:
         sts = P.status()
+        try:
+            cfg = load()
+        except C.Error:
+            cfg = None  # config being edited by hand and broken: still report what runs
         return {
             "instances": [
                 {"label": st.instance.label, "state": st.state, "health": st.health, "port": st.instance.port,
-                 "pid": st.instance.pid, "runner": st.instance.runner, "started_at": st.instance.started_at}
+                 "pid": st.instance.pid, "runner": st.instance.runner, "started_at": st.instance.started_at,
+                 "config_changed": cfg is not None and P.config_changed(cfg, st.instance)}
                 for st in sts if st.state != "dead"],
             "exited": [
                 {"label": st.instance.label, "exited_at": st.exited_at, "log_tail": st.log_tail,
@@ -314,6 +319,15 @@ def create_app(config_path=None, runner=None) -> Flask:
         if not label:
             return jsonify(error="label is required"), 400
         inst = P.start(load(), label, port=data.get("port"), others=data.get("others") or "ask")
+        return jsonify(label=inst.label, pid=inst.pid, port=inst.port)
+
+    @app.post("/api/restart")
+    def api_restart():
+        data = request.get_json(silent=True) or {}
+        label = data.get("label")
+        if not label:
+            return jsonify(error="label is required"), 400
+        inst = P.restart(load(), label)
         return jsonify(label=inst.label, pid=inst.pid, port=inst.port)
 
     @app.post("/api/stop")

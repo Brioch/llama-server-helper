@@ -44,6 +44,7 @@ function applyStatus(data) {
     const start = card.querySelector('[data-action=start]');
     if (start) start.disabled = !!inst;  // LoRA adapter cards have no Start
     card.querySelector('[data-action=stop]').hidden = !inst;
+    card.querySelector('[data-action=reload]').hidden = !(inst && inst.config_changed);
 
     const links = card.querySelector('[data-role=links]');
     const running = inst && inst.state === 'running';
@@ -242,6 +243,10 @@ document.addEventListener('click', async e => {
     } else if (action === 'cancel-confirm') {
       card.querySelector('[data-role=confirm]').hidden = true;
       return;
+    } else if (action === 'reload') {
+      btn.disabled = true;
+      await api('/api/restart', {label});
+      btn.disabled = false;
     } else if (action === 'stop') {
       btn.disabled = true;
       await api('/api/stop', {label});

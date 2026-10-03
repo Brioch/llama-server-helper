@@ -229,3 +229,25 @@ def test_lora_checks(env):
         P.start(cfg, "style-lora")
     with pytest.raises(C.Error, match="LoRA file 'gone.gguf' not found"):
         P.start(cfg, "nolora")
+
+
+def test_config_changed_and_restart(env):
+    env.models_d.mkdir()
+    (env.models_d / "x.yaml").write_text("file: b.gguf\nctx_size: 8\n")
+    cfg = C.load()
+    inst = P.start(cfg, "x")
+    assert not P.config_changed(cfg, inst)
+    (env.models_d / "x.yaml").write_text("file: b.gguf\nctx_size: 16\nlora: gone.gguf\n")
+    cfg = C.load()
+    assert P.config_changed(cfg, inst)
+    with pytest.raises(C.Error, match="LoRA file 'gone.gguf' not found"):
+        P.restart(cfg, "x")
+    assert P._pid_alive(inst.pid)  # a bad config does not stop the running model
+    (env.models_d / "x.yaml").write_text("file: b.gguf\nctx_size: 16\n")
+    cfg = C.load()
+    new = P.restart(cfg, "x")
+    assert not P._pid_alive(inst.pid) and new.command[new.command.index("--ctx-size") + 1] == "16"
+    assert not P.config_changed(cfg, new)
+    P.stop(cfg, "x")
+    with pytest.raises(C.Error, match="'x' is not running"):
+        P.restart(cfg, "x")

@@ -253,6 +253,16 @@ def _confirm_others(cfg: Config, label: str, port: int, others_live: list[Instan
     return NeedsConfirm(f"{msg}: {note}." if note else f"{msg}.", others_live, alongside_ok=not same_port)
 
 
+def _check_files(cfg: Config, model) -> None:
+    if not model.exists:
+        raise Error(f"model file '{model.file}' not found in {cfg.settings.models_dir}")
+    from .gguf import infos
+    if infos(cfg.settings.models_dir, [model.file]).get(model.file, {}).get("adapter"):
+        raise Error(f"'{model.file}' is a LoRA adapter, not a model; add a model with a base file and lora: {model.file}")
+    if model.lora and not (cfg.settings.models_dir / model.lora).is_file():
+        raise Error(f"LoRA file '{model.lora}' not found in {cfg.settings.models_dir}")
+
+
 def prepare(cfg: Config, label: str, runner: str | None = None, port: int | None = None, others: str = "ask"):
     """Validate and build the command. Returns (model, runner, port, cmd, container).
 
@@ -262,13 +272,7 @@ def prepare(cfg: Config, label: str, runner: str | None = None, port: int | None
     if others not in OTHERS:
         raise Error(f"others must be one of {', '.join(OTHERS)}")
     model = cfg.get(label)
-    if not model.exists:
-        raise Error(f"model file '{model.file}' not found in {cfg.settings.models_dir}")
-    from .gguf import infos
-    if infos(cfg.settings.models_dir, [model.file]).get(model.file, {}).get("adapter"):
-        raise Error(f"'{model.file}' is a LoRA adapter, not a model; add a model with a base file and lora: {model.file}")
-    if model.lora and not (cfg.settings.models_dir / model.lora).is_file():
-        raise Error(f"LoRA file '{model.lora}' not found in {cfg.settings.models_dir}")
+    _check_files(cfg, model)
     runner = runner or cfg.settings.runner
     port = port or model.port or cfg.settings.port
     live = [st.instance for st in status() if st.state != "dead"]
@@ -313,6 +317,34 @@ def start(cfg: Config, label: str, runner: str | None = None, port: int | None =
     )
     _write(inst)
     return inst
+
+
+def config_changed(cfg: Config, inst: Instance) -> bool:
+    """True when the model's current config would start a different command than the running one."""
+    m = cfg.models.get(inst.label)
+    if m is None:
+        return False
+    try:
+        return R.command(cfg, m, inst.runner) != inst.command
+    except Error:
+        return False
+
+
+def restart(cfg: Config, label: str) -> Instance:
+    """Stop a running model and start it again with its current config, on the same runner."""
+    live = [st.instance for st in status() if st.state != "dead"]
+    inst = next((i for i in live if i.label == label), None)
+    if inst is None:
+        raise Error(f"'{label}' is not running")
+    model = cfg.get(label)
+    _check_files(cfg, model)  # validate before stopping anything
+    R.command(cfg, model, inst.runner)
+    port = model.port or cfg.settings.port
+    clash = next((i for i in live if i.label != label and i.port == port), None)
+    if clash:
+        raise Error(f"'{clash.label}' is running on port {port}; stop it first")
+    stop(cfg, label)
+    return start(cfg, label, runner=inst.runner, others="alongside")
 
 
 def wait_ready(inst: Instance, timeout: float = 180, tick=None) -> None:

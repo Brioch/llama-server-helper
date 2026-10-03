@@ -281,3 +281,17 @@ def test_lora_adapter_card_and_form(env, client):
     r = client.post("/add", data={"file": "b.gguf", "label": "b-style", "lora": "style-lora.gguf", "lora_scale": "0.8"})
     assert r.status_code == 302
     assert (env.models_d / "b-style.yaml").read_text() == "file: b.gguf\nlabel: b-style\nlora: style-lora.gguf\nlora_scale: 0.8\n"
+
+
+def test_reload_changed_config(env, client):
+    env.models_d.mkdir()
+    (env.models_d / "x.yaml").write_text("file: b.gguf\n")
+    assert 'data-action="reload"' in client.get("/").get_data(as_text=True)
+    assert client.post("/api/start", json={"label": "x"}).status_code == 200
+    assert client.get("/api/status").get_json()["instances"][0]["config_changed"] is False
+    (env.models_d / "x.yaml").write_text("file: b.gguf\ntemperature: 0.3\n")
+    assert client.get("/api/status").get_json()["instances"][0]["config_changed"] is True
+    assert client.post("/api/restart", json={"label": "x"}).status_code == 200
+    assert client.get("/api/status").get_json()["instances"][0]["config_changed"] is False
+    assert client.post("/api/stop", json={"label": "x"}).status_code == 200
+    assert client.post("/api/restart", json={"label": "x"}).status_code == 400  # not running, like /api/stop

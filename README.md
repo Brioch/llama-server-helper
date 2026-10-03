@@ -156,7 +156,9 @@ Override per invocation with `--runner`. `start --foreground` runs attached with
 
 `llama-helper web` serves a page listing every model with its parameters and Start / Stop / Logs /
 Command / Edit / Delete buttons. A running model shows a link to llama-server's own UI and its
-OpenAI-compatible base URL; a crashed one shows its log tail. Other pages: Add (with a picker of
+OpenAI-compatible base URL; a crashed one shows its log tail. When a running model's config no longer
+matches the command it was started with (edited params, defaults or settings), its card shows a Reload
+button that restarts it with the new config. Other pages: Add (with a picker of
 discovered files), Pull from Hugging Face (lists the repo's GGUF files, shows progress) and
 Defaults (edits `model_defaults.yaml`).
 
