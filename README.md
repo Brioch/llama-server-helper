@@ -162,6 +162,8 @@ button that restarts it with the new config. Other pages: Add (with a picker of
 discovered files), Pull from Hugging Face (lists the repo's GGUF files, shows progress) and
 Defaults (edits `model_defaults.yaml`).
 
+It runs on gunicorn (one process, 32 threads), so it works on Linux and macOS but not Windows.
+
 Parameter count, quantization, training context and disk size are read from each GGUF header
 (cached in `$XDG_STATE_HOME/llama-server-helper/gguf-cache.json`), falling back to the filename.
 For models with an `hf_repo`, the family comes from the repo's `base_model` instead, so every

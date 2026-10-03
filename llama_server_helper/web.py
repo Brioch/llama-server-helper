@@ -21,6 +21,7 @@ EVENTS_INTERVAL = 10  # seconds between status checks of /api/events
 KEEP_ALIVE = 30  # seconds of silence before a stream sends a comment, so a closed tab's thread ends
 LOG_LINES = 200
 FOLLOW_INTERVAL = 1  # seconds between checks of a followed log or job
+WEB_THREADS = 32  # each open tab holds up to three streams, one thread each
 
 # Bumped by web actions that change the status, so /api/events sends the change at once.
 _changed = threading.Condition()
@@ -474,3 +475,20 @@ def create_app(config_path=None, runner=None) -> Flask:
         return _stream(_sse(lambda: dict(job), lambda: time.sleep(FOLLOW_INTERVAL), done=lambda j: j["state"] != "running"))
 
     return app
+
+
+def serve(app: Flask, host: str, port: int) -> None:
+    """Run app on gunicorn: one process, since JOBS and _changed live in memory, with a thread per request."""
+    from gunicorn.app.base import BaseApplication
+
+    class _App(BaseApplication):
+        def load_config(self):
+            # Streams never finish on their own, so don't wait 30 s for them on Ctrl-C.
+            for k, v in {"bind": f"{host}:{port}", "workers": 1, "worker_class": "gthread", "threads": WEB_THREADS,
+                         "graceful_timeout": 2, "control_socket_disable": True}.items():
+                self.cfg.set(k, v)
+
+        def load(self):
+            return app
+
+    _App().run()

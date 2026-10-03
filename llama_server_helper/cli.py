@@ -364,8 +364,8 @@ def main(argv=None) -> int:
             print(migrate(C.config_path(args.config), args.write, args.all, args.force))
             return 0
         if args.cmd == "web":
-            from .web import create_app
-            create_app(args.config, args.runner).run(host=args.host, port=args.port)
+            from .web import create_app, serve
+            serve(create_app(args.config, args.runner), args.host, args.port)
             return 0
         cfg = C.load(args.config)
         args.configured_runner = cfg.settings.runner
