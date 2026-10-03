@@ -74,7 +74,7 @@ FIELDS: dict[str, tuple[str, str]] = {
     "split_mode": ("--split-mode", "str"),
     "seed": ("--seed", "int"),
 }
-META_FIELDS = {"label": "str", "file": "str", "description": "str", "hf_repo": "str", "port": "int"}
+META_FIELDS = {"label": "str", "file": "str", "description": "str", "hf_repo": "str", "port": "int", "tags": "tags"}
 TRISTATE = ("on", "off", "auto")
 
 
@@ -85,6 +85,7 @@ class Model:
     description: str = ""
     hf_repo: str = ""
     port: int | None = None
+    tags: list[str] = field(default_factory=list)
     ctx_size: int | None = None
     n_gpu_layers: int | None = None
     fit: str | None = None
@@ -133,7 +134,7 @@ class Model:
         out = {}
         for k in list(META_FIELDS) + list(FIELDS):
             v = getattr(self, k)
-            if v is not None and v != "":
+            if v is not None and v != "" and v != []:
                 out[k] = v
         if self.extra_args:
             out["extra_args"] = list(self.extra_args)
@@ -161,6 +162,12 @@ def _coerce_value(name: str, kind: str, value, where: str):
             if s in ("0", "false", "no", "off"):
                 return False
             raise ValueError
+        if kind == "tags":
+            items = value.split(",") if isinstance(value, str) else value if isinstance(value, list) else None
+            if items is None:
+                raise ValueError
+            tags = list(dict.fromkeys(str(t).strip().lower() for t in items if str(t).strip()))
+            return tags or None
         if kind == "tristate":
             if isinstance(value, bool):
                 return "on" if value else "off"
@@ -170,7 +177,7 @@ def _coerce_value(name: str, kind: str, value, where: str):
             raise ValueError
     except (TypeError, ValueError):
         pass
-    expected = "one of on/off/auto" if kind == "tristate" else kind
+    expected = {"tristate": "one of on/off/auto", "tags": "a list or comma-separated string"}.get(kind, kind)
     raise Error(f"{where}: {name} must be {expected}, got {value!r}")
 
 
@@ -417,6 +424,25 @@ def write_model(cfg: Config, entry: dict, force: bool = False) -> Path:
     return target
 
 
+def set_hf_repo(cfg: Config, label: str, repo: str) -> Path:
+    """Record a model's Hugging Face repo, in its models.d file (created for discovered models)."""
+    m = cfg.get(label)
+    if m.source == cfg.path.name:
+        raise Error(f"'{label}' is defined in {cfg.path}; add 'hf_repo: {repo}' there by hand")
+    if not m.source.startswith("models.d/"):
+        return write_model(cfg, {"label": label, "file": m.file, "hf_repo": repo})
+    path = cfg.dir / m.source
+    with open(path) as f:
+        entry = yaml.safe_load(f) or {}
+    entry["hf_repo"] = repo
+    data = coerce(entry, m.source)
+    tmp = path.with_suffix(".yaml.tmp")
+    with open(tmp, "w") as f:
+        yaml.safe_dump(data, f, sort_keys=False)
+    os.replace(tmp, path)
+    return path
+
+
 def write_defaults(cfg: Config, entry: dict) -> Path | None:
     """Write model_defaults.yaml (overlays config.yaml's model_defaults). Empty entry removes the file."""
     data = coerce(entry, "model_defaults", allow_meta=False)
@@ -431,10 +457,10 @@ def write_defaults(cfg: Config, entry: dict) -> Path | None:
 
 
 def shard_files(models_dir: Path, file: str) -> list[Path]:
-    """The file itself, or every shard of its set."""
+    """The file itself, or every shard of its set. Only files that exist."""
     m = SHARD_RE.search(file)
     if not m:
-        return [models_dir / file]
+        return [models_dir / file] if (models_dir / file).is_file() else []
     total = m.group(0).split("-of-")[1]
     base = file[:m.start()]
     return sorted(p for p in (models_dir / file).parent.glob(f"{Path(base).name}-*-of-{total}") if p.is_file())

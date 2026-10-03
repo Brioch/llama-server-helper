@@ -94,6 +94,92 @@ async function toggleCommand(card) {
   }
 }
 
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const gib = b => (b / 1073741824).toFixed(1) + ' GiB';
+
+function renderFind(panel, r, jobId) {
+  let head;
+  if (r.best) head = `Match: ${r.best} (verified by ${r.verified === 'sha256' ? 'SHA-256' : 'name and size'})`;
+  else if (r.matches.some(m => m.size_match)) head = 'Several repos have this exact file. Pick the one you downloaded from:';
+  else if (r.matches.length) head = 'Same filename found, but no size matches your file (different upload or version):';
+  else head = `No repo has a file named ${r.file}. Searched: ${r.queries.join(', ')}`;
+  const rows = r.matches.map(m => {
+    const checks = [m.size_match ? 'size ✓' : `size ✗ (${gib(m.size || 0)})`];
+    if (m.hash_match !== null) checks.push(m.hash_match ? 'sha256 ✓' : 'sha256 ✗');
+    const link = el('a', {href: `https://huggingface.co/${m.repo}`, target: '_blank', rel: 'noopener', textContent: m.repo});
+    const use = el('button', {className: 'btn btn-ghost btn-small', type: 'button', textContent: m.repo === r.best ? 'Use (recommended)' : 'Use'});
+    use.dataset.action = 'use-repo';
+    use.dataset.repo = m.repo;
+    return el('tr', {className: m.repo === r.best ? 'best' : ''},
+      el('td', {}, link), el('td', {textContent: checks.join(', ')}),
+      el('td', {textContent: `${m.downloads || 0} downloads`}), el('td', {}, use));
+  });
+  panel.replaceChildren(el('div', {className: 'find-head'}, el('span', {textContent: head}), closeButton(jobId)));
+  if (rows.length) panel.append(el('table', {className: 'table find-table'}, el('tbody', {}, ...rows)));
+}
+
+function closeButton(jobId) {
+  const close = el('button', {className: 'btn btn-ghost btn-small', type: 'button', textContent: 'Close'});
+  close.dataset.action = 'close-find';
+  close.dataset.job = jobId;
+  return close;
+}
+
+const cardFor = label => [...document.querySelectorAll('.model-card')].find(c => c.dataset.label === label);
+const tracking = new Set();
+
+// Follows one search job until it ends. Survives page reloads: on load, resumeFinds() calls it again.
+async function trackFind(card, jobId) {
+  if (tracking.has(jobId)) return;
+  tracking.add(jobId);
+  const panel = card.querySelector('[data-role=find]');
+  const btn = card.querySelector('[data-action=find-repo]');
+  const status = el('span', {className: 'dim', textContent: 'starting…'});
+  panel.replaceChildren(status);
+  panel.hidden = false;
+  if (btn) btn.disabled = true;
+  try {
+    for (;;) {
+      const j = await api(`/api/jobs/${jobId}`);
+      if (j.state === 'done') { renderFind(panel, j.result, jobId); break; }
+      if (j.state === 'error') {
+        panel.replaceChildren(el('div', {className: 'find-head'}, el('span', {textContent: `error: ${j.error}`}), closeButton(jobId)));
+        break;
+      }
+      status.textContent = j.phase === 'hashing' && j.total
+        ? `several repos match; hashing ${j.detail}: ${Math.floor(100 * j.done / j.total)}%`
+        : j.phase === 'listing' ? `checking ${j.detail} (${j.done}/${j.total})`
+        : j.phase === 'searching' ? `searching Hugging Face for "${j.detail}"…` : 'starting…';
+      await sleep(1000);
+    }
+  } catch (err) {
+    status.textContent = `error: ${err.message}`;
+  }
+  tracking.delete(jobId);
+  if (btn) btn.disabled = false;
+}
+
+async function findRepo(card) {
+  const {job} = await api(`/api/find-repo/${encodeURIComponent(card.dataset.label)}`, {});
+  trackFind(card, job);
+}
+
+async function resumeFinds() {
+  try {
+    const {jobs} = await api('/api/find-jobs');
+    for (const j of jobs) {
+      const card = cardFor(j.label);
+      if (card && card.querySelector('[data-role=find]')) trackFind(card, j.id);
+    }
+  } catch (e) { /* older server or offline: nothing to resume */ }
+}
+
 document.addEventListener('click', async e => {
   const btn = e.target.closest('button[data-action]');
   if (!btn) return;
@@ -129,6 +215,18 @@ document.addEventListener('click', async e => {
     } else if (action === 'command') {
       toggleCommand(card);
       return;
+    } else if (action === 'find-repo') {
+      await findRepo(card);
+      return;
+    } else if (action === 'close-find') {
+      card.querySelector('[data-role=find]').hidden = true;
+      if (btn.dataset.job) await api(`/api/jobs/${encodeURIComponent(btn.dataset.job)}/dismiss`, {});
+      return;
+    } else if (action === 'use-repo') {
+      btn.disabled = true;
+      await api(`/api/models/${encodeURIComponent(label)}/hf-repo`, {repo: btn.dataset.repo});
+      location.reload();
+      return;
     } else if (action === 'copy') {
       const text = card.querySelector('[data-role=base-url]').textContent;
       try { await navigator.clipboard.writeText(text); btn.textContent = 'Copied'; }
@@ -146,6 +244,7 @@ document.addEventListener('click', async e => {
 if (document.getElementById('models')) {
   poll();
   setInterval(poll, 3000);
+  resumeFinds();
 }
 
 const job = document.getElementById('job');
@@ -209,6 +308,165 @@ if (listBtn) {
     const label = document.querySelector('input[name=label]');
     if (label && !label.value) {
       label.value = pick.value.split('/').pop().replace(/-\d{5}-of-\d{5}\.gguf$/, '').replace(/\.gguf$/, '').replace(/[^A-Za-z0-9._-]/g, '_');
+    }
+  });
+}
+
+const filterBox = document.getElementById('filters');
+if (filterBox) {
+  const models = document.getElementById('models');
+  const cards = [...models.querySelectorAll('.model-card')];
+  const original = cards.slice();
+  const facets = ['family', 'size', 'quant', 'tags', 'task', 'hftags'];
+  const params = new URLSearchParams(location.search);
+  const state = {
+    q: params.get('q') || '',
+    maxdisk: params.get('maxdisk') || '',
+    sort: params.get('sort') || '',
+    group: params.get('group') === '1',
+  };
+  for (const f of facets) state[f] = new Set((params.get(f) || '').split(',').filter(Boolean));
+
+  const input = name => filterBox.querySelector(`[data-filter=${name}]`);
+  input('q').value = state.q;
+  input('maxdisk').value = state.maxdisk;
+  input('sort').value = state.sort;
+  input('group').checked = state.group;
+
+  let collapsed;
+  try { collapsed = new Set(JSON.parse(localStorage.getItem('lsh-collapsed') || '[]')); } catch (e) { collapsed = new Set(); }
+  const saveCollapsed = () => { try { localStorage.setItem('lsh-collapsed', JSON.stringify([...collapsed])); } catch (e) {} };
+
+  function matches(card) {
+    const d = card.dataset;
+    if (state.q && !d.search.includes(state.q.toLowerCase())) return false;
+    for (const f of ['family', 'size', 'quant', 'task']) {
+      if (state[f].size && !state[f].has(d[f])) return false;
+    }
+    for (const f of ['tags', 'hftags']) {
+      if (state[f].size && !d[f].split(' ').some(t => state[f].has(t))) return false;
+    }
+    const max = parseFloat(state.maxdisk);
+    if (max > 0 && Number(d.disk) > max * 1073741824) return false;
+    return true;
+  }
+
+  function sorted() {
+    const [key, dir] = state.sort.split('-');
+    if (!key) return original.slice();
+    const list = original.slice();
+    if (key === 'name') return list.sort((a, b) => a.dataset.label.localeCompare(b.dataset.label));
+    const sign = dir === 'asc' ? 1 : -1;
+    // unknown sizes (0) always last
+    return list.sort((a, b) => {
+      const x = Number(a.dataset[key]), y = Number(b.dataset[key]);
+      if (!x || !y) return (y ? 1 : 0) - (x ? 1 : 0);
+      return sign * (x - y);
+    });
+  }
+
+  function syncUrl() {
+    const p = new URLSearchParams();
+    if (state.q) p.set('q', state.q);
+    if (state.maxdisk) p.set('maxdisk', state.maxdisk);
+    if (state.sort) p.set('sort', state.sort);
+    if (state.group) p.set('group', '1');
+    for (const f of facets) if (state[f].size) p.set(f, [...state[f]].join(','));
+    const qs = p.toString();
+    history.replaceState(null, '', qs ? `?${qs}` : location.pathname);
+  }
+
+  function apply() {
+    let shown = 0;
+    for (const card of cards) {
+      card.hidden = !matches(card);
+      if (!card.hidden) shown++;
+    }
+    models.querySelectorAll('details.group').forEach(g => g.remove());
+    const list = sorted();
+    if (state.group) {
+      const groups = new Map();
+      for (const card of list) {
+        const fam = card.dataset.family || 'Other';
+        if (!groups.has(fam)) groups.set(fam, []);
+        groups.get(fam).push(card);
+      }
+      for (const fam of [...groups.keys()].sort((a, b) => a.localeCompare(b))) {
+        const members = groups.get(fam);
+        const visible = members.filter(c => !c.hidden).length;
+        const det = document.createElement('details');
+        det.className = 'group';
+        det.open = !collapsed.has(fam);
+        det.hidden = visible === 0;
+        const sum = document.createElement('summary');
+        sum.textContent = fam + ' ';
+        const n = document.createElement('span');
+        n.className = 'n';
+        n.textContent = `(${visible})`;
+        sum.appendChild(n);
+        const body = document.createElement('div');
+        body.className = 'group-body';
+        members.forEach(c => body.appendChild(c));
+        det.append(sum, body);
+        det.addEventListener('toggle', () => {
+          if (det.open) collapsed.delete(fam); else collapsed.add(fam);
+          saveCollapsed();
+        });
+        models.appendChild(det);
+      }
+    } else {
+      list.forEach(c => models.appendChild(c));
+    }
+    filterBox.querySelectorAll('.facet').forEach(el => {
+      const set = state[el.dataset.facet];
+      el.querySelectorAll('.chip.toggle').forEach(chip => chip.classList.toggle('on', set.has(chip.dataset.value)));
+    });
+    document.getElementById('filter-count').textContent =
+      shown === cards.length ? `${cards.length} models` : `${shown} of ${cards.length} models`;
+    syncUrl();
+  }
+
+  filterBox.addEventListener('input', e => {
+    const name = e.target.dataset.filter;
+    if (!name) return;
+    state[name] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    apply();
+  });
+  filterBox.addEventListener('click', e => {
+    const chip = e.target.closest('.chip.toggle');
+    if (chip) {
+      const set = state[chip.closest('.facet').dataset.facet];
+      if (set.has(chip.dataset.value)) set.delete(chip.dataset.value); else set.add(chip.dataset.value);
+      apply();
+    } else if (e.target.id === 'clear-filters') {
+      state.q = ''; state.maxdisk = '';
+      for (const f of facets) state[f].clear();
+      input('q').value = ''; input('maxdisk').value = '';
+      apply();
+    }
+  });
+  apply();
+}
+
+const refreshBtn = document.getElementById('refresh-meta');
+if (refreshBtn) {
+  refreshBtn.addEventListener('click', async () => {
+    refreshBtn.disabled = true;
+    refreshBtn.textContent = 'Refreshing…';
+    try {
+      const d = await api('/api/refresh-meta', {});
+      const errs = Object.entries(d.errors);
+      if (errs.length) {
+        showMsg(`${d.refreshed} repo(s) refreshed, ${errs.length} failed: ` + errs.map(([r, e]) => `${r}: ${e}`).join(' | '));
+        refreshBtn.disabled = false;
+        refreshBtn.textContent = 'Refresh HF metadata';
+        return;
+      }
+      location.reload();
+    } catch (err) {
+      showMsg(err.message);
+      refreshBtn.disabled = false;
+      refreshBtn.textContent = 'Refresh HF metadata';
     }
   });
 }

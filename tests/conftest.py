@@ -1,4 +1,5 @@
 import shutil
+import sys
 import socket
 import textwrap
 from pathlib import Path
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 FAKE = Path(__file__).parent / "fake_llama_server.py"
+sys.path.insert(0, str(Path(__file__).parent))
 GGUFS = ["a.gguf", "b.gguf", "mmproj-a.gguf", "big-00001-of-00002.gguf", "big-00002-of-00002.gguf"]
 
 
@@ -14,6 +16,18 @@ def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """Tests never reach Hugging Face; tests that need its API patch these again."""
+    import huggingface_hub
+
+    def blocked(*a, **kw):
+        raise RuntimeError("network disabled in tests")
+
+    for name in ("model_info", "list_repo_tree", "list_models"):
+        monkeypatch.setattr(huggingface_hub.HfApi, name, blocked)
 
 
 @pytest.fixture

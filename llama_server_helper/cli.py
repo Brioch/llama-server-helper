@@ -29,11 +29,80 @@ def _model_options(p: argparse.ArgumentParser, meta: bool = True) -> None:
         g.add_argument("--description")
         g.add_argument("--hf-repo")
         g.add_argument("--port", type=int, help="per-model port")
+        g.add_argument("--tags", help="comma-separated, e.g. 'coding,vision'")
 
 
 def _entry_from_args(args) -> dict:
-    keys = list(C.FIELDS) + ["extra_args", "description", "hf_repo", "port"]
+    keys = list(C.FIELDS) + ["extra_args", "description", "hf_repo", "port", "tags"]
     return {k: getattr(args, k) for k in keys if getattr(args, k, None) is not None}
+
+
+def cmd_find_repo(cfg: C.Config, args) -> int:
+    from . import hf, meta
+    if args.all == bool(args.label):
+        raise C.Error("give a LABEL or --all")
+    if args.all:
+        targets = [m for m in cfg.models.values() if m.exists and not m.hf_repo and m.source != cfg.path.name]
+        if not targets:
+            print("every model already has an hf_repo (or is defined in config.yaml)")
+            return 0
+    else:
+        targets = [cfg.get(args.label)]
+    infos = meta.model_infos(cfg, targets)
+    rc = 0
+    for m in targets:
+        print(f"== {m.label} ({m.file})")
+        last = {"pct": -1}
+
+        def progress(phase, done, total, detail=""):
+            if phase == "searching":
+                print(f"  searching '{detail}'", flush=True)
+            elif phase == "hashing" and total:
+                pct = done * 100 // total
+                if pct // 10 != last["pct"] // 10:
+                    print(f"  hashing {detail}: {pct}%", flush=True)
+                    last["pct"] = pct
+
+        try:
+            r = hf.find_repo(cfg.settings.models_dir, m.file, infos[m.label].get("base_model"), progress)
+        except C.Error as e:
+            print(f"  error: {e}")
+            rc = 1
+            continue
+        for x in r["matches"]:
+            checks = "size ok" if x["size_match"] else "size differs"
+            if x["hash_match"] is not None:
+                checks += ", sha256 ok" if x["hash_match"] else ", sha256 differs"
+            mark = "*" if x["repo"] == r["best"] else " "
+            print(f"  {mark} {x['repo']}  ({checks}, {x['downloads'] or 0} downloads)")
+        if not r["matches"]:
+            print("  no repo has a file with this name")
+        if not r["best"]:
+            if r["matches"]:
+                print("  no unique verified match; pick one and set it in the web UI or with 'hf_repo:' in its models.d file")
+            continue
+        if m.hf_repo == r["best"]:
+            print("  already set")
+            continue
+        ok = args.all or args.yes
+        if not ok and sys.stdin.isatty():
+            ok = input(f"  set hf_repo to {r['best']}? [y/N] ").strip().lower() == "y"
+        if not ok:
+            print("  not written (pass --yes to write)")
+            continue
+        print(f"  wrote {C.set_hf_repo(cfg, m.label, r['best'])}")
+        meta.refresh_repos([r["best"]], force=True)
+    return rc
+
+
+def cmd_refresh(cfg: C.Config, args) -> int:
+    from . import meta
+    done = meta.refresh(cfg, force=args.force)
+    if not done:
+        print("nothing to refresh (use --force to refetch everything)")
+    for repo, entry in done.items():
+        print(f"{repo}: {'error: ' + entry['error'] if entry.get('error') else entry.get('family') or '-'}")
+    return 1 if any(e.get("error") for e in done.values()) else 0
 
 
 def cmd_defaults(cfg: C.Config, args) -> int:
@@ -103,6 +172,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--all", action="store_true", help="also migrate models whose .gguf is no longer in models_dir")
     s.add_argument("--force", action="store_true", help="overwrite differing models.d files and an existing config.yaml.bak")
 
+    s = sub.add_parser("find-repo", help="find the Hugging Face repo a .gguf came from (filename, size, SHA-256)")
+    s.add_argument("label", nargs="?")
+    s.add_argument("--all", action="store_true", help="every model without hf_repo; only unique verified matches are written")
+    s.add_argument("--yes", action="store_true", help="write the match without asking")
+
+    s = sub.add_parser("refresh", help="fetch Hugging Face metadata (family, task, tags) for models with hf_repo")
+    s.add_argument("--force", action="store_true", help="refetch repos already cached")
+
     s = sub.add_parser("defaults", help="show or change model_defaults (writes model_defaults.yaml)")
     s.add_argument("what", choices=["show", "set"])
     s.add_argument("--unset", action="append", metavar="FIELD", help="drop an override (repeatable)")
@@ -123,15 +200,19 @@ def _table(rows: list[list[str]]) -> str:
 
 
 def cmd_list(cfg: C.Config, args) -> int:
+    from . import gguf, meta
     live = {st.instance.label: st.state for st in P.status() if st.state != "dead"}
+    infos = meta.model_infos(cfg, list(cfg.models.values()))
     if args.json:
-        out = [{**m.to_dict(), "source": m.source, "exists": m.exists, "state": live.get(m.label)}
-               for m in cfg.models.values()]
+        out = [{**m.to_dict(), "source": m.source, "exists": m.exists, "state": live.get(m.label),
+                "info": infos[m.label] if m.exists else None} for m in cfg.models.values()]
         print(json.dumps(out, indent=2))
         return 0
-    rows = [["LABEL", "SOURCE", "FILE", "CTX", "STATE"]]
+    rows = [["LABEL", "SOURCE", "FILE", "FAMILY", "PARAMS", "QUANT", "DISK", "CTX", "STATE"]]
     for m in cfg.models.values():
-        rows.append([m.label, m.source, m.file + ("" if m.exists else "  (missing)"),
+        i = infos[m.label] if m.exists else {}
+        rows.append([m.label, m.source, m.file + ("" if m.exists else "  (missing)"), i.get("family") or "-",
+                     i.get("size_label") or "-", i.get("quant") or "-", gguf.human_bytes(i.get("disk")) or "-",
                      str(m.ctx_size or "-"), live.get(m.label, "-")])
     print(_table(rows))
     return 0
@@ -263,7 +344,8 @@ def main(argv=None) -> int:
                 print(f"removed {path}")
             return 0
         return {"list": cmd_list, "start": cmd_start, "status": cmd_status, "logs": cmd_logs,
-                "add": cmd_add, "pull": cmd_pull, "config": cmd_config, "defaults": cmd_defaults}[args.cmd](cfg, args)
+                "add": cmd_add, "pull": cmd_pull, "config": cmd_config, "defaults": cmd_defaults,
+                "refresh": cmd_refresh, "find-repo": cmd_find_repo}[args.cmd](cfg, args)
     except C.Error as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

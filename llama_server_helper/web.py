@@ -1,6 +1,7 @@
 """Flask web UI. Imports the core directly; state comes from process.status()."""
 
 import io
+import re
 import shlex
 import threading
 import uuid
@@ -8,6 +9,8 @@ import uuid
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, url_for
 
 from . import config as C
+from . import gguf as G
+from . import meta as M
 from . import process as P
 from . import runner as R
 
@@ -37,8 +40,23 @@ def _pull_job(job: dict, cfg: C.Config, repo_id: str, filename: str, label: str 
         job.update(state="error", error=str(e))
 
 
+def _find_job(job: dict, cfg: C.Config, label: str, base_model: str | None) -> None:
+    from . import hf
+
+    def progress(phase, done, total, detail=""):
+        job.update(phase=phase, done=done, total=total, detail=detail)
+
+    try:
+        m = cfg.get(label)
+        job.update(state="done", result=hf.find_repo(cfg.settings.models_dir, m.file, base_model, progress))
+    except Exception as e:
+        job.update(state="error", error=str(e))
+
+
 def create_app(config_path=None, runner=None) -> Flask:
     app = Flask(__name__)
+    app.jinja_env.filters["bytes"] = G.human_bytes
+    app.jinja_env.filters["ctx"] = lambda n: f"{n // 1024}k" if n and n % 1024 == 0 else n
     app.config["LSH_CONFIG"] = config_path
     app.config["LSH_RUNNER"] = runner
 
@@ -78,7 +96,30 @@ def create_app(config_path=None, runner=None) -> Flask:
         cfg = load()
         models = [m for m in cfg.models.values() if m.exists]
         missing = [m for m in cfg.models.values() if not m.exists]
-        return render_template("index.html", cfg=cfg, models=models, missing=missing, live=live())
+        infos = M.model_infos(cfg, models)
+        cards = [(m, infos[m.label]) for m in models]
+        return render_template("index.html", cfg=cfg, cards=cards, missing=missing, live=live(),
+                               facets=_facets(cards), hf_missing=M.missing_repos(cfg),
+                               has_hf=any(m.hf_repo for m in models))
+
+    def _facets(cards) -> dict:
+        def count(values):
+            counts = {}
+            for v in values:
+                if v:
+                    counts[v] = counts.get(v, 0) + 1
+            return counts
+
+        order = [label for _, label in G.SIZE_BUCKETS] + ["unknown"]
+        sizes = count(i["bucket"] for _, i in cards)
+        return {
+            "family": sorted(count(i.get("family") for _, i in cards).items(), key=lambda kv: kv[0].lower()),
+            "quant": sorted(count(i.get("quant") for _, i in cards).items()),
+            "size": sorted(sizes.items(), key=lambda kv: order.index(kv[0])),
+            "tags": sorted(count(t for m, _ in cards for t in m.tags).items()),
+            "task": sorted(count(i.get("task") for _, i in cards).items()),
+            "hftags": sorted(count(t for _, i in cards for t in i.get("hf_tags", [])).items()),
+        }
 
     @app.get("/missing")
     def missing_page():
@@ -104,6 +145,57 @@ def create_app(config_path=None, runner=None) -> Flask:
         return render_template("defaults.html", cfg=cfg, fields=C.FIELDS, form=_hints(cfg.defaults_from_file),
                                hints=_hints(cfg.defaults_from_config), error=None)
 
+    def find_jobs(label: str | None = None) -> list[dict]:
+        return [j for j in list(JOBS.values()) if j.get("kind") == "find" and (label is None or j["label"] == label)]
+
+    def dismiss_find_jobs(label: str) -> None:
+        for j in find_jobs(label):
+            j["dismissed"] = True
+
+    @app.post("/api/find-repo/<label>")
+    def api_find_repo(label):
+        running = [j for j in find_jobs(label) if j["state"] == "running"]
+        if running:  # e.g. the page was reloaded mid-search: rejoin instead of hashing twice
+            return jsonify(job=running[0]["id"]), 202
+        cfg = load()
+        m = cfg.models.get(label) or abort(404)
+        base = M.model_infos(cfg, [m])[label].get("base_model")
+        dismiss_find_jobs(label)
+        job_id = uuid.uuid4().hex[:8]
+        JOBS[job_id] = {"id": job_id, "kind": "find", "state": "running", "label": label, "phase": "starting",
+                        "done": 0, "total": 0, "detail": "", "result": None, "error": None, "dismissed": False}
+        threading.Thread(target=_find_job, args=(JOBS[job_id], cfg, label, base), daemon=True).start()
+        return jsonify(job=job_id), 202
+
+    @app.get("/api/find-jobs")
+    def api_find_jobs():
+        """Latest undismissed search per model, so the page can resume them after a reload."""
+        latest = {j["label"]: j for j in find_jobs() if not j["dismissed"]}
+        return jsonify(jobs=list(latest.values()))
+
+    @app.post("/api/jobs/<job_id>/dismiss")
+    def api_dismiss_job(job_id):
+        job = JOBS.get(job_id) or abort(404)
+        job["dismissed"] = True
+        return jsonify(dismissed=job_id)
+
+    @app.post("/api/models/<label>/hf-repo")
+    def api_set_hf_repo(label):
+        repo = ((request.get_json(silent=True) or {}).get("repo") or "").strip()
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+            raise C.Error(f"invalid repo id {repo!r}")
+        cfg = load()
+        C.set_hf_repo(cfg, label, repo)
+        dismiss_find_jobs(label)
+        M.refresh_repos([repo], force=True)
+        return jsonify(hf_repo=repo)
+
+    @app.post("/api/refresh-meta")
+    def api_refresh_meta():
+        done = M.refresh(load(), force=True)
+        errors = {repo: e["error"] for repo, e in done.items() if e.get("error")}
+        return jsonify(refreshed=len(done) - len(errors), errors=errors)
+
     @app.get("/api/hf/files")
     def api_hf_files():
         from . import hf
@@ -117,6 +209,8 @@ def create_app(config_path=None, runner=None) -> Flask:
         for k, v in m.raw.items():
             if k == "extra_args":
                 out[k] = shlex.join(v)
+            elif k == "tags":
+                out[k] = ", ".join(v)
             elif isinstance(v, bool):
                 out[k] = "true" if v else "false"
             else:

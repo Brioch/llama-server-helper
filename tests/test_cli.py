@@ -99,3 +99,17 @@ def test_defaults_set_show(env, capsys):
     assert json.loads(capsys.readouterr().out)["effective"] == {"ctx_size": 16, "threads": 4}
     assert main(["defaults", "set", "--unset", "ctx_size", "--unset", "threads"]) == 0
     assert not (env.config_dir / "model_defaults.yaml").exists()
+
+
+def test_list_shows_metadata_and_tags(env, capsys):
+    from gguf_builder import qwen_like
+    qwen_like(env.models_dir / "b.gguf")
+    assert main(["add", "b.gguf", "--label", "bee", "--tags", "chat, Reasoning"]) == 0
+    assert yaml.safe_load((env.models_d / "bee.yaml").read_text())["tags"] == ["chat", "reasoning"]
+    capsys.readouterr()
+    assert main(["list"]) == 0
+    line = next(l for l in capsys.readouterr().out.splitlines() if l.startswith("bee"))
+    assert "Qwen3.6" in line and "27B" in line and "IQ4_NL" in line
+    assert main(["list", "--json"]) == 0
+    bee = next(m for m in json.loads(capsys.readouterr().out) if m["label"] == "bee")
+    assert bee["info"]["family"] == "Qwen3.6" and bee["tags"] == ["chat", "reasoning"]

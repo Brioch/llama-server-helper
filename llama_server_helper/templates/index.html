@@ -7,10 +7,42 @@
   <a class="dim" href="{{ url_for('defaults') }}">edit</a>
 </div>
 {% endif %}
+{% if has_hf %}
+<p class="dim hf-line">
+  {% if hf_missing %}{{ hf_missing | length }} Hugging Face repo{{ 's' if hf_missing | length != 1 }} without metadata yet.{% else %}Family, task and repo tags come from Hugging Face for models with an <code>hf_repo</code>.{% endif %}
+  <button type="button" class="btn btn-ghost btn-small" id="refresh-meta">Refresh HF metadata</button>
+</p>
+{% endif %}
+{% if cards | length > 1 %}
+<div class="card filters" id="filters">
+  <div class="filter-row">
+    <input type="search" data-filter="q" placeholder="Search label, file, description…">
+    <label>Max disk <input type="number" data-filter="maxdisk" min="0" step="0.5" placeholder="GiB"></label>
+    <label>Sort <select data-filter="sort">
+      <option value="">default</option><option value="name">name</option>
+      <option value="params-desc">parameters ↓</option><option value="params-asc">parameters ↑</option>
+      <option value="disk-desc">disk size ↓</option><option value="disk-asc">disk size ↑</option>
+    </select></label>
+    <label class="inline"><input type="checkbox" data-filter="group"> group by family</label>
+    <button type="button" class="btn btn-ghost btn-small" id="clear-filters">Clear</button>
+    <span class="dim" id="filter-count"></span>
+  </div>
+  {% for key, title in [('family', 'Family'), ('size', 'Size'), ('quant', 'Quant'), ('tags', 'Tags'), ('task', 'Task'), ('hftags', 'HF tags')] %}
+    {% if facets[key] | length > 1 or (key in ('tags', 'task', 'hftags') and facets[key]) %}
+    <div class="facet" data-facet="{{ key }}"><span class="facet-name">{{ title }}</span>
+      {% for value, n in facets[key] %}<button type="button" class="chip toggle" data-value="{{ value }}">{{ value }} <span class="n">{{ n }}</span></button>{% endfor %}
+    </div>
+    {% endif %}
+  {% endfor %}
+</div>
+{% endif %}
 <div id="models">
-{% for m in models %}
+{% for m, info in cards %}
   {% set st = live.get(m.label) %}
-  <div class="card model-card {{ 'active' if st }}" data-label="{{ m.label }}">
+  <div class="card model-card {{ 'active' if st }}" data-label="{{ m.label }}"
+       data-family="{{ info.family or '' }}" data-quant="{{ info.quant or '' }}" data-size="{{ info.bucket }}"
+       data-tags="{{ m.tags | join(' ') }}" data-task="{{ info.task or '' }}" data-hftags="{{ info.hf_tags | join(' ') }}" data-params="{{ info.params or 0 }}" data-disk="{{ info.disk or 0 }}"
+       data-search="{{ (m.label ~ ' ' ~ m.file ~ ' ' ~ m.description ~ ' ' ~ (info.family or '') ~ ' ' ~ (info.variant or '') ~ ' ' ~ (m.tags | join(' '))) | lower }}">
     <div class="model-header">
       <div>
         <div class="model-label">{{ m.label }}
@@ -18,6 +50,16 @@
           <span class="badge state" data-role="state" {% if not st %}hidden{% endif %}>{{ st.state if st }}</span>
         </div>
         <div class="model-file">{{ m.file }}</div>
+        <div class="meta">
+          {% if info.family %}<span class="badge fam-{{ info.family_source }}" title="{{ {'hf': 'from Hugging Face: ' ~ ([m.hf_repo] + info.lineage | map(attribute='repo') | list) | join(' → '), 'gguf': 'from the GGUF header', 'filename': 'guessed from the filename'}[info.family_source] }}">{{ info.family }}{% if info.family_source == 'hf' %} <small>HF</small>{% endif %}</span>{% endif %}
+          {% if info.variant %}<span class="badge variant" title="{{ info.lineage[-1].relation }} of {{ info.base_model }}">{{ info.lineage[-1].relation }}: {{ info.variant.split('/')[-1] }}</span>{% endif %}
+          {% if info.task %}<span class="badge" title="Hugging Face pipeline tag">{{ info.task }}</span>{% endif %}
+          {% if info.size_label %}<span class="badge" title="{{ '{:,}'.format(info.params) if info.params else '' }} parameters">{{ info.size_label }}</span>{% endif %}
+          {% if info.quant %}<span class="badge">{{ info.quant }}</span>{% endif %}
+          {% if info.disk %}<span class="badge">{{ info.disk | bytes }}</span>{% endif %}
+          {% if info.ctx_train %}<span class="badge" title="training context length">ctx {{ info.ctx_train | ctx }}</span>{% endif %}
+          {% for t in m.tags %}<span class="badge tag">#{{ t }}</span>{% endfor %}
+        </div>
         <div class="links" data-role="links" hidden>
           <a data-role="open" href="#" target="_blank" rel="noopener">Open UI</a>
           <code data-role="base-url"></code>
@@ -30,6 +72,7 @@
         <button class="btn btn-ghost" data-action="logs">Logs</button>
         <button class="btn btn-ghost" data-action="command">Command</button>
         {% if m.source != cfg.path.name %}<a class="btn btn-ghost" href="{{ url_for('edit', label=m.label) }}">Edit</a>{% endif %}
+        {% if not m.hf_repo and m.source != cfg.path.name %}<button class="btn btn-ghost" data-action="find-repo">Find HF repo</button>{% endif %}
         {% if m.source.startswith('models.d/') %}<button class="btn btn-ghost danger" data-action="delete" data-file="{{ m.file }}">Delete</button>
         {% elif m.source == 'discovered' %}<button class="btn btn-ghost danger" data-action="delete" data-file="{{ m.file }}" data-purge-only="1">Delete file</button>{% endif %}
       </div>
@@ -47,11 +90,12 @@
       {% if m.port %}<span class="chip">port={{ m.port }}</span>{% endif %}
     </div>
     {% endif %}
+    <div class="find" data-role="find" hidden></div>
     <pre class="log" data-role="command" hidden></pre>
     <pre class="log" data-role="log" hidden></pre>
   </div>
 {% else %}
-  <p class="dim">No models. Drop a .gguf into {{ cfg.settings.models_dir }}, <a href="{{ url_for('add') }}">add one</a> or <a href="{{ url_for('pull') }}">pull from Hugging Face</a>.</p>
+  <p class="dim" data-empty>No models. Drop a .gguf into {{ cfg.settings.models_dir }}, <a href="{{ url_for('add') }}">add one</a> or <a href="{{ url_for('pull') }}">pull from Hugging Face</a>.</p>
 {% endfor %}
 </div>
 {% if missing %}

@@ -70,6 +70,7 @@ label: qwen-chat
 file: Qwen3.6-27B-IQ4_NL.gguf    # relative to models_dir
 description: ""
 hf_repo: Qwen/Qwen3.6-27B        # shown as a link
+tags: [chat, reasoning]          # free-form, used by the web UI filters
 port: 8002                       # optional per-model port
 ctx_size: 150000                 # --ctx-size
 n_gpu_layers: 99                 # --n-gpu-layers
@@ -112,6 +113,8 @@ llama-helper [--config PATH] [--runner native|docker|podman] COMMAND
   add     FILE [--label L] [--force] [--<field> V ...] [--extra-args "..."]
   rm      LABEL [--purge]                       --purge also deletes the .gguf (all shards) if unused elsewhere
   pull    REPO_ID FILENAME [--label L] [--<field> V ...]
+  refresh [--force]                             fetch Hugging Face metadata for models with hf_repo
+  find-repo LABEL [--yes] | --all               find the repo a .gguf came from and set hf_repo
   defaults show | set [--<field> V ...] [--unset FIELD]
   migrate [--write] [--all]
   config  path | show
@@ -146,7 +149,21 @@ Override per invocation with `--runner`. `start --foreground` runs attached with
 Command / Edit / Delete buttons. A running model shows a link to llama-server's own UI and its
 OpenAI-compatible base URL; a crashed one shows its log tail. Other pages: Add (with a picker of
 discovered files), Pull from Hugging Face (lists the repo's GGUF files, shows progress) and
-Defaults (edits `model_defaults.yaml`). Models whose `.gguf` is missing are listed at the bottom
+Defaults (edits `model_defaults.yaml`).
+
+Parameter count, quantization, training context and disk size are read from each GGUF header
+(cached in `$XDG_STATE_HOME/llama-server-helper/gguf-cache.json`), falling back to the filename.
+For models with an `hf_repo`, the family comes from the repo's `base_model` instead, so every
+uploader's quantization of a model lands in the same family; the repo's task (`pipeline_tag`) and
+tags become extra filters. Hugging Face data is fetched on `pull`, by `llama-helper refresh` or the
+page's "Refresh HF metadata" button, and cached in `hf-cache.json`; pages never wait on the network.
+
+For a file without `hf_repo`, "Find HF repo" on its card (or `llama-helper find-repo LABEL`) searches
+Hugging Face for GGUF repos containing a file with the same name and keeps those with the same size.
+If several remain, the local file's SHA-256 (cached in `hash-cache.json`) is compared with each
+repo's. A unique match is offered for confirmation and written to the model's `models.d` file.
+`find-repo --all` processes every model without `hf_repo` and only writes unique verified matches. The main page can filter by family, size bucket, quantization, tags and maximum disk size,
+sort by parameters or disk size, and group cards by family. Filters are kept in the URL. Models whose `.gguf` is missing are listed at the bottom
 instead of as cards.
 
 ## Upgrading from the v1 config

@@ -186,3 +186,29 @@ def test_hf_files_api(env, client, monkeypatch):
     monkeypatch.setattr(hf, "list_gguf", lambda repo: [{"path": "x.gguf", "size": 3, "shards": 1}])
     assert client.get("/api/hf/files?repo=org/m").get_json() == {"files": [{"path": "x.gguf", "size": 3, "shards": 1}]}
     assert client.get("/api/hf/files").status_code == 400
+
+
+def test_index_filters_and_badges(env, client):
+    from gguf_builder import qwen_like
+    qwen_like(env.models_dir / "a.gguf")
+    qwen_like(env.models_dir / "b.gguf", basename="Gemma3", size_label="4B", file_type=7, ctx=131072)
+    env.models_d.mkdir()
+    (env.models_d / "x.yaml").write_text('file: b.gguf\ntags: [vision, "<i>"]\n')
+    html = client.get("/").get_data(as_text=True)
+    assert 'id="filters"' in html
+    assert 'data-family="Qwen3.6"' in html and 'data-family="Gemma3"' in html
+    assert 'data-size="&lt;4B"' in html and 'data-quant="Q8_0"' in html  # bucket uses the real tensor count
+    assert 'data-tags="vision &lt;i&gt;"' in html and "#vision" in html and "<i>" not in html
+    assert "ctx 256k" in html and "ctx 128k" in html
+    assert 'data-facet="family"' in html and 'data-facet="tags"' in html
+    assert html.count('class="chip toggle"') >= 6
+    html = client.get("/edit/x").get_data(as_text=True)
+    assert 'value="vision, &lt;i&gt;"' in html
+    r = client.post("/edit/x", data={"file": "b.gguf", "label": "x", "tags": "a, b"})
+    assert r.status_code == 302 and yaml.safe_load((env.models_d / "x.yaml").read_text())["tags"] == ["a", "b"]
+
+
+def test_no_filter_bar_for_single_model(env, client):
+    for name in ["b.gguf", "big-00001-of-00002.gguf", "big-00002-of-00002.gguf"]:
+        (env.models_dir / name).unlink()
+    assert 'id="filters"' not in client.get("/").get_data(as_text=True)

@@ -150,6 +150,9 @@ def test_remove_model_purge(env):
     removed = C.remove_model(C.load(), "big", purge=True)
     assert [p.name for p in removed] == ["big-00001-of-00002.gguf", "big-00002-of-00002.gguf"]
     assert "big" not in C.load().models
+    # purging an entry whose file is already gone just removes the entry
+    (env.models_d / "gone.yaml").write_text("file: gone.gguf\n")
+    assert C.remove_model(C.load(), "gone", purge=True) == [env.models_d / "gone.yaml"]
 
 
 def test_init_config(env):
@@ -172,3 +175,17 @@ def test_model_defaults_file_overlay(env):
     assert C.write_defaults(cfg, {}) is None and not cfg.defaults_path.exists()
     with pytest.raises(C.Error, match="unknown key 'port'"):
         C.write_defaults(cfg, {"port": 1})
+
+
+def test_tags(env):
+    assert C.coerce({"tags": "Coding, vision,,coding"}, "t") == {"tags": ["coding", "vision"]}
+    assert C.coerce({"tags": ["A", " b "]}, "t") == {"tags": ["a", "b"]}
+    assert C.coerce({"tags": ""}, "t") == {}
+    with pytest.raises(C.Error, match="tags must be a list"):
+        C.coerce({"tags": 3}, "t")
+    with pytest.raises(C.Error, match="unknown key 'tags'"):
+        C.coerce({"tags": "x"}, "t", allow_meta=False)
+    cfg = C.load()
+    C.write_model(cfg, {"label": "x", "file": "b.gguf", "tags": "chat"})
+    assert C.load().models["x"].tags == ["chat"] and C.load().models["x"].to_dict()["tags"] == ["chat"]
+    assert "tags" not in C.load().models["a"].to_dict()
