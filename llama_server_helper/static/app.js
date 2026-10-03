@@ -220,6 +220,17 @@ document.addEventListener('click', async e => {
         throw err;
       }
       card.querySelector('[data-role=confirm]').hidden = true;
+    } else if (action === 'favorite') {
+      const on = card.dataset.favorite !== '1';
+      setStar(card, on);  // optimistic; reverted below if the server refuses
+      try {
+        await api(`/api/models/${encodeURIComponent(label)}/favorite`, {on});
+      } catch (err) {
+        setStar(card, !on);
+        throw err;
+      }
+      applyFilters();
+      return;
     } else if (action === 'cancel-confirm') {
       card.querySelector('[data-role=confirm]').hidden = true;
       return;
@@ -344,6 +355,17 @@ if (listBtn) {
   });
 }
 
+let applyFilters = () => {};
+
+function setStar(card, on) {
+  card.dataset.favorite = on ? '1' : '0';
+  const star = card.querySelector('[data-action=favorite]');
+  star.textContent = on ? '★' : '☆';
+  star.classList.toggle('on', on);
+  star.setAttribute('aria-pressed', String(on));
+  star.title = on ? 'Remove from favorites' : 'Add to favorites';
+}
+
 const filterBox = document.getElementById('filters');
 if (filterBox) {
   const models = document.getElementById('models');
@@ -356,6 +378,7 @@ if (filterBox) {
     maxdisk: params.get('maxdisk') || '',
     sort: params.get('sort') || '',
     group: params.get('group') === '1',
+    fav: params.get('fav') === '1',
   };
   for (const f of facets) state[f] = new Set((params.get(f) || '').split(',').filter(Boolean));
 
@@ -364,6 +387,7 @@ if (filterBox) {
   input('maxdisk').value = state.maxdisk;
   input('sort').value = state.sort;
   input('group').checked = state.group;
+  input('fav').checked = state.fav;
 
   let collapsed;
   try { collapsed = new Set(JSON.parse(localStorage.getItem('lsh-collapsed') || '[]')); } catch (e) { collapsed = new Set(); }
@@ -372,6 +396,7 @@ if (filterBox) {
   function matches(card) {
     const d = card.dataset;
     if (state.q && !d.search.includes(state.q.toLowerCase())) return false;
+    if (state.fav && d.favorite !== '1') return false;
     for (const f of ['family', 'size', 'quant', 'task']) {
       if (state[f].size && !state[f].has(d[f])) return false;
     }
@@ -403,6 +428,7 @@ if (filterBox) {
     if (state.maxdisk) p.set('maxdisk', state.maxdisk);
     if (state.sort) p.set('sort', state.sort);
     if (state.group) p.set('group', '1');
+    if (state.fav) p.set('fav', '1');
     for (const f of facets) if (state[f].size) p.set(f, [...state[f]].join(','));
     const qs = p.toString();
     history.replaceState(null, '', qs ? `?${qs}` : location.pathname);
@@ -471,12 +497,14 @@ if (filterBox) {
       if (set.has(chip.dataset.value)) set.delete(chip.dataset.value); else set.add(chip.dataset.value);
       apply();
     } else if (e.target.id === 'clear-filters') {
-      state.q = ''; state.maxdisk = '';
+      state.q = ''; state.maxdisk = ''; state.fav = false;
+      input('fav').checked = false;
       for (const f of facets) state[f].clear();
       input('q').value = ''; input('maxdisk').value = '';
       apply();
     }
   });
+  applyFilters = apply;
   apply();
 }
 

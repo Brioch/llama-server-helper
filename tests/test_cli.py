@@ -108,7 +108,7 @@ def test_list_shows_metadata_and_tags(env, capsys):
     assert yaml.safe_load((env.models_d / "bee.yaml").read_text())["tags"] == ["chat", "reasoning"]
     capsys.readouterr()
     assert main(["list"]) == 0
-    line = next(l for l in capsys.readouterr().out.splitlines() if l.startswith("bee"))
+    line = next(l for l in capsys.readouterr().out.splitlines() if l.strip().startswith("bee"))
     assert "Qwen3.6" in line and "27B" in line and "IQ4_NL" in line
     assert main(["list", "--json"]) == 0
     bee = next(m for m in json.loads(capsys.readouterr().out) if m["label"] == "bee")
@@ -135,3 +135,17 @@ def test_start_second_model(env, capsys, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda prompt: "r")
     assert main(["start", "a", "--no-wait"]) == 0
     assert [s.instance.label for s in P2.status() if s.state != "dead"] == ["a"]
+
+
+def test_fav_unfav_and_list(env, capsys):
+    assert main(["fav", "b"]) == 0 and "starred 'b'" in capsys.readouterr().out
+    assert yaml.safe_load((env.config_dir / "favorites.yaml").read_text()) == ["b"]
+    assert main(["list"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert any(l.startswith("★ b ") for l in lines) and any(l.startswith("  a ") for l in lines)
+    assert main(["list", "--favorites", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert [m["label"] for m in data] == ["b"] and data[0]["favorite"] is True
+    assert main(["fav", "nope"]) == 1 and "unknown model" in capsys.readouterr().err
+    assert main(["unfav", "b"]) == 0
+    assert not (env.config_dir / "favorites.yaml").exists()

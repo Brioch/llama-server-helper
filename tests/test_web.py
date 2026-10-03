@@ -6,6 +6,7 @@ import time
 import pytest
 import yaml
 
+from llama_server_helper import config as C
 from llama_server_helper import hf
 from llama_server_helper import process as P
 from llama_server_helper.web import create_app
@@ -229,3 +230,23 @@ def test_api_start_second_model_confirm(env, client, monkeypatch):
     labels = [i["label"] for i in client.get("/api/status").get_json()["instances"]]
     assert labels == ["big"]
     assert 'data-role="confirm"' in client.get("/").get_data(as_text=True)
+
+
+def test_favorites_web(env, client):
+    html = client.get("/").get_data(as_text=True)
+    assert html.index('data-label="a"') < html.index('data-label="big"')
+    assert 'data-filter="fav"' in html and html.count('data-action="favorite"') == 3
+    assert client.post("/api/models/big/favorite", json={"on": True}).get_json() == {"favorite": True}
+    html = client.get("/").get_data(as_text=True)
+    assert html.index('data-label="big"') < html.index('data-label="a"')  # favorites first
+    assert 'data-label="big" data-favorite="1"' in html and 'class="star on"' in html
+    assert client.post("/api/models/nope/favorite", json={"on": True}).status_code == 404
+    # renaming a starred models.d model keeps the star
+    env.models_d.mkdir()
+    (env.models_d / "x.yaml").write_text("file: b.gguf\n")
+    client.post("/api/models/x/favorite", json={"on": True})
+    assert client.post("/edit/x", data={"file": "b.gguf", "label": "x2"}).status_code == 302
+    cfg = C.load()
+    assert cfg.models["x2"].favorite and "x" not in cfg.favorites
+    assert client.post("/api/models/big/favorite", json={"on": False}).get_json() == {"favorite": False}
+    assert C.load().favorites == ["x2"]

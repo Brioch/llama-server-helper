@@ -23,6 +23,7 @@
       <option value="params-desc">parameters ↓</option><option value="params-asc">parameters ↑</option>
       <option value="disk-desc">disk size ↓</option><option value="disk-asc">disk size ↑</option>
     </select></label>
+    <label class="inline"><input type="checkbox" data-filter="fav"> ★ only</label>
     <label class="inline"><input type="checkbox" data-filter="group"> group by family</label>
     <button type="button" class="btn btn-ghost btn-small" id="clear-filters">Clear</button>
     <span class="dim" id="filter-count"></span>
@@ -39,13 +40,13 @@
 <div id="models">
 {% for m, info in cards %}
   {% set st = live.get(m.label) %}
-  <div class="card model-card {{ 'active' if st }}" data-label="{{ m.label }}"
+  <div class="card model-card {{ 'active' if st }}" data-label="{{ m.label }}" data-favorite="{{ '1' if m.favorite else '0' }}"
        data-family="{{ info.family or '' }}" data-quant="{{ info.quant or '' }}" data-size="{{ info.bucket }}"
        data-tags="{{ m.tags | join(' ') }}" data-task="{{ info.task or '' }}" data-hftags="{{ info.hf_tags | join(' ') }}" data-params="{{ info.params or 0 }}" data-disk="{{ info.disk or 0 }}"
        data-search="{{ (m.label ~ ' ' ~ m.file ~ ' ' ~ m.description ~ ' ' ~ (info.family or '') ~ ' ' ~ (info.variant or '') ~ ' ' ~ (m.tags | join(' '))) | lower }}">
     <div class="model-header">
       <div>
-        <div class="model-label">{{ m.label }}
+        <div class="model-label"><button type="button" class="star {{ 'on' if m.favorite }}" data-action="favorite" aria-pressed="{{ 'true' if m.favorite else 'false' }}" title="{{ 'Remove from favorites' if m.favorite else 'Add to favorites' }}">{{ '★' if m.favorite else '☆' }}</button>{{ m.label }}
           <span class="badge source">{{ m.source }}</span>
           <span class="badge state" data-role="state" {% if not st %}hidden{% endif %}>{{ st.state if st }}</span>
         </div>

@@ -128,8 +128,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--models-dir", default="~/models")
     s.add_argument("--runner", dest="init_runner", choices=C.RUNNERS, default="native")
 
-    s = sub.add_parser("list", help="list models (configured and discovered)")
+    s = sub.add_parser("list", help="list models (configured and discovered); ★ marks favorites")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--favorites", action="store_true", help="only starred models")
+
+    s = sub.add_parser("fav", help="star a model (favorites come first in the web UI)")
+    s.add_argument("label")
+    s = sub.add_parser("unfav", help="unstar a model")
+    s.add_argument("label")
 
     s = sub.add_parser("start", help="start a model")
     s.add_argument("label")
@@ -205,16 +211,17 @@ def _table(rows: list[list[str]]) -> str:
 def cmd_list(cfg: C.Config, args) -> int:
     from . import gguf, meta
     live = {st.instance.label: st.state for st in P.status() if st.state != "dead"}
-    infos = meta.model_infos(cfg, list(cfg.models.values()))
+    models = [m for m in cfg.models.values() if m.favorite or not args.favorites]
+    infos = meta.model_infos(cfg, models)
     if args.json:
         out = [{**m.to_dict(), "source": m.source, "exists": m.exists, "state": live.get(m.label),
-                "info": infos[m.label] if m.exists else None} for m in cfg.models.values()]
+                "info": infos[m.label] if m.exists else None, "favorite": m.favorite} for m in models]
         print(json.dumps(out, indent=2))
         return 0
-    rows = [["LABEL", "SOURCE", "FILE", "FAMILY", "PARAMS", "QUANT", "DISK", "CTX", "STATE"]]
-    for m in cfg.models.values():
+    rows = [["  LABEL", "SOURCE", "FILE", "FAMILY", "PARAMS", "QUANT", "DISK", "CTX", "STATE"]]
+    for m in models:
         i = infos[m.label] if m.exists else {}
-        rows.append([m.label, m.source, m.file + ("" if m.exists else "  (missing)"), i.get("family") or "-",
+        rows.append([("★ " if m.favorite else "  ") + m.label, m.source, m.file + ("" if m.exists else "  (missing)"), i.get("family") or "-",
                      i.get("size_label") or "-", i.get("quant") or "-", gguf.human_bytes(i.get("disk")) or "-",
                      str(m.ctx_size or "-"), live.get(m.label, "-")])
     print(_table(rows))
@@ -366,6 +373,10 @@ def main(argv=None) -> int:
             cfg.settings.runner = args.runner
         if args.cmd == "stop":
             print(f"stopped '{P.stop(cfg, args.label, args.timeout)}'")
+            return 0
+        if args.cmd in ("fav", "unfav"):
+            on = C.set_favorite(cfg, args.label, args.cmd == "fav")
+            print(f"{'starred' if on else 'unstarred'} '{args.label}'")
             return 0
         if args.cmd == "rm":
             if any(st.instance.label == args.label and st.state != "dead" for st in P.status()):

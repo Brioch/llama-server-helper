@@ -189,3 +189,26 @@ def test_tags(env):
     C.write_model(cfg, {"label": "x", "file": "b.gguf", "tags": "chat"})
     assert C.load().models["x"].tags == ["chat"] and C.load().models["x"].to_dict()["tags"] == ["chat"]
     assert "tags" not in C.load().models["a"].to_dict()
+
+
+def test_favorites(env):
+    cfg = C.load()
+    assert cfg.favorites == [] and not cfg.models["a"].favorite
+    assert C.set_favorite(cfg, "b", True) is True
+    C.set_favorite(cfg, "a", True)
+    C.set_favorite(cfg, "a", True)  # idempotent
+    cfg = C.load()
+    assert cfg.favorites == ["b", "a"] and cfg.models["a"].favorite and cfg.models["b"].favorite
+    assert not cfg.models["big"].favorite and "favorite" not in cfg.models["a"].to_dict()
+    with pytest.raises(C.Error, match="unknown model"):
+        C.set_favorite(cfg, "nope", True)
+    # a starred label whose model is gone is kept (it comes back if the model is re-added)
+    (env.config_dir / "favorites.yaml").write_text("- gone\n- b\n")
+    cfg = C.load()
+    assert cfg.favorites == ["gone", "b"] and "gone" not in cfg.models
+    C.set_favorite(cfg, "gone", False)  # unstarring an unknown label is allowed
+    C.set_favorite(cfg, "b", False)
+    assert not (env.config_dir / "favorites.yaml").exists()
+    (env.config_dir / "favorites.yaml").write_text("a: 1\n")
+    with pytest.raises(C.Error, match="expected a list"):
+        C.load()

@@ -105,7 +105,8 @@ Unset fields are not passed, so llama-server's own defaults apply. Each field is
 ```
 llama-helper [--config PATH] [--runner native|docker|podman] COMMAND
   init    [--models-dir D] [--runner R]
-  list    [--json]
+  list    [--json] [--favorites]
+  fav | unfav LABEL                             star a model; favorites come first in the web UI
   start   LABEL [--port N] [--no-wait] [--foreground] [--replace | --alongside]
   stop    [LABEL] [--timeout S]
   status  [--json] [--clear]
@@ -165,7 +166,9 @@ Hugging Face for GGUF repos containing a file with the same name and keeps those
 If several remain, the local file's SHA-256 (cached in `hash-cache.json`) is compared with each
 repo's. A unique match is offered for confirmation and written to the model's `models.d` file.
 `find-repo --all` processes every model without `hf_repo` and only writes unique verified matches. The main page can filter by family, size bucket, quantization, tags and maximum disk size,
-sort by parameters or disk size, and group cards by family. Filters are kept in the URL. Models whose `.gguf` is missing are listed at the bottom
+sort by parameters or disk size, and group cards by family. Filters are kept in the URL.
+The star on each card marks a favorite: favorites come first, and "★ only" shows just them. Stars
+are kept in `favorites.yaml` next to `config.yaml`. Models whose `.gguf` is missing are listed at the bottom
 instead of as cards.
 
 ## Upgrading from the v1 config

@@ -121,6 +121,7 @@ class Model:
     source: str = field(default="discovered", compare=False)
     exists: bool = field(default=True, compare=False)
     raw: dict = field(default_factory=dict, compare=False)  # the entry's own keys, without defaults
+    favorite: bool = field(default=False, compare=False)
 
     def params(self) -> dict:
         """Structured params that are set, plus extra_args. Used for display."""
@@ -260,6 +261,11 @@ class Config:
     models: dict[str, Model]
     defaults_from_config: dict = field(default_factory=dict)
     defaults_from_file: dict = field(default_factory=dict)
+    favorites: list[str] = field(default_factory=list)
+
+    @property
+    def favorites_path(self) -> Path:
+        return self.path.parent / "favorites.yaml"
 
     @property
     def defaults_path(self) -> Path:
@@ -397,8 +403,23 @@ def load(path: str | os.PathLike | None = None) -> Config:
         inherited = {**defaults, "extra_args": list(defaults.get("extra_args", []))}
         models[label] = Model(label=label, file=name, **inherited, source="discovered")
 
+    favorites = _read_favorites(cpath.parent / "favorites.yaml")
+    for label in favorites:
+        if label in models:
+            models[label].favorite = True
     return Config(path=cpath, settings=settings, model_defaults=defaults, models=models,
-                  defaults_from_config=defaults_cfg, defaults_from_file=defaults_file)
+                  defaults_from_config=defaults_cfg, defaults_from_file=defaults_file, favorites=favorites)
+
+
+def _read_favorites(path: Path) -> list[str]:
+    """Starred labels. Labels of models that no longer exist are kept, so a re-pulled model stays starred."""
+    if not path.is_file():
+        return []
+    with open(path) as f:
+        data = yaml.safe_load(f) or []
+    if not isinstance(data, list):
+        raise Error(f"{path}: expected a list of labels")
+    return [str(x) for x in data]
 
 
 # ---------------------------------------------------------------- writes
@@ -422,6 +443,26 @@ def write_model(cfg: Config, entry: dict, force: bool = False) -> Path:
         yaml.safe_dump(data, f, sort_keys=False)
     os.replace(tmp, target)
     return target
+
+
+def set_favorite(cfg: Config, label: str, on: bool) -> bool:
+    """Star or unstar a model (favorites.yaml next to config.yaml). Returns the new state."""
+    if on:
+        cfg.get(label)  # only existing models can be starred
+    favorites = [x for x in _read_favorites(cfg.favorites_path) if x != label]
+    if on:
+        favorites.append(label)
+    if favorites:
+        tmp = cfg.favorites_path.with_suffix(".yaml.tmp")
+        with open(tmp, "w") as f:
+            yaml.safe_dump(favorites, f)
+        os.replace(tmp, cfg.favorites_path)
+    else:
+        cfg.favorites_path.unlink(missing_ok=True)
+    cfg.favorites = favorites
+    if label in cfg.models:
+        cfg.models[label].favorite = on
+    return on
 
 
 def set_hf_repo(cfg: Config, label: str, repo: str) -> Path:

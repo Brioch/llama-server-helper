@@ -101,6 +101,7 @@ def create_app(config_path=None, runner=None) -> Flask:
         models = [m for m in cfg.models.values() if m.exists]
         missing = [m for m in cfg.models.values() if not m.exists]
         infos = M.model_infos(cfg, models)
+        models.sort(key=lambda m: not m.favorite)  # stable: favorites first, otherwise unchanged order
         cards = [(m, infos[m.label]) for m in models]
         return render_template("index.html", cfg=cfg, cards=cards, missing=missing, live=live(),
                                facets=_facets(cards), hf_missing=M.missing_repos(cfg),
@@ -171,6 +172,14 @@ def create_app(config_path=None, runner=None) -> Flask:
         threading.Thread(target=_find_job, args=(JOBS[job_id], cfg, label, base), daemon=True).start()
         return jsonify(job=job_id), 202
 
+    @app.post("/api/models/<label>/favorite")
+    def api_favorite(label):
+        on = bool((request.get_json(silent=True) or {}).get("on"))
+        cfg = load()
+        if on and label not in cfg.models:
+            abort(404)
+        return jsonify(favorite=C.set_favorite(cfg, label, on))
+
     @app.get("/api/find-jobs")
     def api_find_jobs():
         """Latest undismissed search per model, so the page can resume them after a reload."""
@@ -232,6 +241,10 @@ def create_app(config_path=None, runner=None) -> Flask:
                     C.write_model(cfg, entry, force=True)
                     if entry.get("label") != editing.label and editing.source.startswith("models.d/"):
                         C.remove_model(cfg, editing.label)
+                    if entry.get("label") != editing.label and editing.favorite:
+                        cfg = C.load(app.config["LSH_CONFIG"])  # the renamed model now exists
+                        C.set_favorite(cfg, editing.label, False)
+                        C.set_favorite(cfg, entry["label"], True)
                 else:
                     C.write_model(cfg, entry, force="force" in request.form)
             except C.Error as e:
