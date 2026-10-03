@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block content %}
+<p class="dim">runner <code>{{ cfg.settings.runner }}</code> · models in <code>{{ cfg.settings.models_dir }}</code> · config <code>{{ cfg.path }}</code></p>
+<div id="models">
+{% for m in models %}
+  {% set st = live.get(m.label) %}
+  <div class="card model-card {{ 'active' if st }}" data-label="{{ m.label }}">
+    <div class="model-header">
+      <div>
+        <div class="model-label">{{ m.label }}
+          <span class="badge source">{{ m.source }}</span>
+          <span class="badge state" data-role="state" {% if not st %}hidden{% endif %}>{{ st.state if st }}</span>
+        </div>
+        <div class="model-file">{{ m.file }}</div>
+      </div>
+      <div class="actions">
+        <button class="btn btn-start" data-action="start" {% if st %}disabled{% endif %}>Start</button>
+        <button class="btn btn-stop" data-action="stop" {% if not st %}hidden{% endif %}>Stop</button>
+        <button class="btn btn-ghost" data-action="logs">Logs</button>
+        {% if m.source != cfg.path.name %}<a class="btn btn-ghost" href="{{ url_for('edit', label=m.label) }}">Edit</a>{% endif %}
+      </div>
+    </div>
+    {% if m.description %}<div class="model-desc">{{ m.description }}</div>{% endif %}
+    {% if m.hf_repo %}<div class="model-desc"><a href="https://huggingface.co/{{ m.hf_repo }}" target="_blank" rel="noopener">{{ m.hf_repo }}</a></div>{% endif %}
+    {% set params = m.params() %}
+    {% if params %}
+    <div class="chips">
+      {% for k, v in params.items() %}<span class="chip">{{ k }}={{ v }}</span>{% endfor %}
+      {% if m.port %}<span class="chip">port={{ m.port }}</span>{% endif %}
+    </div>
+    {% endif %}
+    <pre class="log" data-role="log" hidden></pre>
+  </div>
+{% else %}
+  <p class="dim">No models. Drop a .gguf into {{ cfg.settings.models_dir }}, <a href="{{ url_for('add') }}">add one</a> or <a href="{{ url_for('pull') }}">pull from Hugging Face</a>.</p>
+{% endfor %}
+</div>
+{% if missing %}
+<p class="dim missing-list">Hidden, .gguf not in models_dir:
+  {% for m in missing %}<code>{{ m.label }}</code> ({{ m.file }}, {{ m.source }}){{ ", " if not loop.last }}{% endfor %}.
+  Remove with <code>llama-helper rm &lt;label&gt;</code> or pull the file again.</p>
+{% endif %}
+{% endblock %}

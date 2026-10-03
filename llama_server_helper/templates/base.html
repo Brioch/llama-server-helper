@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>llama-server-helper</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header>
+  <h1><a href="{{ url_for('index') }}">llama-server-helper</a></h1>
+  <nav>
+    <a href="{{ url_for('index') }}">Models</a>
+    <a href="{{ url_for('add') }}">Add</a>
+    <a href="{{ url_for('pull') }}">Pull from HF</a>
+  </nav>
+  <span id="status-badge">Idle</span>
+</header>
+<main>
+  <div id="msg" hidden></div>
+  {% block content %}{% endblock %}
+</main>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

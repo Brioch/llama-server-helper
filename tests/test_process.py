@@ -1,0 +1,150 @@
+import json
+import os
+import signal
+import subprocess
+import time
+
+import pytest
+
+from llama_server_helper import config as C
+from llama_server_helper import process as P
+from llama_server_helper import runner as R
+
+
+def wait(pred, timeout=5):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if pred():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@pytest.fixture(autouse=True)
+def cleanup(env):
+    yield
+    for inst in P.list_instances():
+        try:
+            os.killpg(inst.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def test_start_status_stop(env):
+    cfg = C.load()
+    inst = P.start(cfg, "a")
+    assert (env.state_dir / "instances" / "a.json").is_file()
+    assert wait(lambda: P.health(inst.host, inst.port) == "ok")
+    [st] = P.status()
+    assert st.state == "running" and st.instance.label == "a"
+    argv = json.loads(P.tail_log("a").splitlines()[0])
+    assert "--ctx-size" in argv and argv[argv.index("--ctx-size") + 1] == "4096"
+    assert "--alias" in argv
+    with pytest.raises(C.Error, match="already running"):
+        P.start(cfg, "a")
+    assert P.stop(cfg) == "a"
+    assert not (env.state_dir / "instances" / "a.json").exists()
+    assert not P._pid_alive(inst.pid)
+    assert P.status() == []
+    with pytest.raises(C.Error, match="nothing is running"):
+        P.stop(cfg)
+
+
+def test_loading_then_ready(env, monkeypatch):
+    monkeypatch.setenv("FAKE_LLAMA_DELAY", "1.5")
+    cfg = C.load()
+    inst = P.start(cfg, "a")
+    assert wait(lambda: P.health(inst.host, inst.port) == "loading")
+    [st] = P.status()
+    assert st.state == "starting"
+    P.wait_ready(inst, timeout=10)
+    assert P.status()[0].state == "running"
+
+
+def test_port_collision_and_second_port(env):
+    env.models_d.mkdir()
+    (env.models_d / "x.yaml").write_text("file: b.gguf\n")
+    (env.models_d / "y.yaml").write_text(f"file: b.gguf\nport: {env.port + 1}\n")
+    cfg = C.load()
+    P.start(cfg, "a")
+    with pytest.raises(C.Error, match="'a' is running on port"):
+        P.start(cfg, "x")
+    y = P.start(cfg, "y")
+    assert y.port == env.port + 1
+    assert wait(lambda: len([s for s in P.status() if s.state == "running"]) == 2)
+    with pytest.raises(C.Error, match="several instances"):
+        P.stop(cfg)
+    P.stop(cfg, "y")
+    assert [s.instance.label for s in P.status()] == ["a"]
+    P.stop(cfg, "a")
+
+
+def test_port_in_use_by_foreign_process(env):
+    import socket
+    cfg = C.load()
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("0.0.0.0", env.port))
+        s.listen()
+        with pytest.raises(C.Error, match="already in use"):
+            P.start(cfg, "a")
+
+
+def test_dead_process_is_reaped(env):
+    cfg = C.load()
+    inst = P.start(cfg, "a")
+    os.killpg(inst.pid, signal.SIGKILL)
+    assert wait(lambda: not P._pid_alive(inst.pid))
+    assert [s.state for s in P.status()] == ["dead"]
+    assert P.list_instances() == []
+    P.start(cfg, "a")  # port is free again
+
+
+def test_crash_during_startup_reports_log(env):
+    env.models_d.mkdir()
+    (env.models_d / "x.yaml").write_text("file: b.gguf\n")
+    cfg = C.load()
+    (env.models_dir / "b.gguf").unlink()
+    cfg.models["x"].exists = True  # bypass the pre-check so the fake exits with 1
+    inst = P.start(cfg, "x")
+    with pytest.raises(C.Error, match="exited during startup") as e:
+        P.wait_ready(inst, timeout=5)
+    assert "model file not found" in str(e.value)
+    assert P.list_instances() == []
+
+
+def test_stale_pid_is_not_alive(env):
+    cfg = C.load()
+    inst = P.start(cfg, "a")
+    inst.proc_start = (inst.proc_start or 0) + 1
+    P._write(inst)
+    assert P.status()[0].state == "dead"
+    os.killpg(inst.pid, signal.SIGKILL)
+
+
+def test_missing_model_file(env):
+    env.models_d.mkdir()
+    (env.models_d / "gone.yaml").write_text("file: gone.gguf\n")
+    with pytest.raises(C.Error, match="not found in"):
+        P.start(C.load(), "gone")
+
+
+def test_container_stop_path(env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(R, "stop_container", lambda e, n, t=10: calls.append(("stop", n)))
+    monkeypatch.setattr(R, "rm_container", lambda e, n: calls.append(("rm", n)))
+    monkeypatch.setattr(R, "container_state", lambda e, n: None)
+    monkeypatch.setattr(P.shutil, "which", lambda n: "/usr/bin/podman")
+    proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    inst = P.Instance(label="c", file="a.gguf", runner="podman", pid=proc.pid, proc_start=P.proc_start(proc.pid),
+                      container="llamacpp-c", host="0.0.0.0", port=env.port, log="", started_at="", command=[])
+    P._write(inst)
+    assert P.stop(C.load(), "c") == "c"
+    assert calls == [("stop", "llamacpp-c"), ("rm", "llamacpp-c")]
+    assert not P._pid_alive(proc.pid) and P.list_instances() == []
+    # untracked leftover container
+    monkeypatch.setattr(R, "container_state", lambda e, n: "exited")
+    cfg = C.load()
+    cfg.settings.runner = "podman"
+    assert P.stop(cfg, "zzz") == "zzz"
+    assert calls[-2:] == [("stop", "llamacpp-zzz"), ("rm", "llamacpp-zzz")]

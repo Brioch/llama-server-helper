@@ -1,82 +1,161 @@
 # Llama Server Helper
 
-Launch llama.cpp server with per-model configurations via podman, docker, or native binary.
+Launch llama.cpp server with per-model configurations via podman, docker, or the native binary.
+One CLI, one web UI, one shared core. Models are discovered from a directory, described in small
+YAML files, downloaded from Hugging Face, and started/stopped with health checks and logs.
 
-## Usage
+## Install
 
 ```bash
-./llama-server.py              # list available models
-./llama-server.py <label>      # launch a model
-./llama-server.py --mode docker <label>  # override runner
+uv sync                      # or: uv tool install .
+uv run llama-helper --help
+```
+
+Requires Python 3.13+, and podman, docker or a `llama-server` binary depending on the runner.
+
+## Quick start
+
+```bash
+llama-helper init --models-dir ~/models        # writes config.yaml
+llama-helper list                              # every .gguf in ~/models shows up already
+llama-helper add my-model.gguf --label mym --ctx-size 32768 --temperature 0.7
+llama-helper start mym                         # detached; waits for /health
+llama-helper status
+llama-helper logs mym -f
+llama-helper stop
+llama-helper web                               # http://localhost:5000
 ```
 
 ## Config
 
-Config file lives at `$XDG_CONFIG_HOME/llama-server-helper/config.yaml` (defaults to `~/.config/`).
-
-Copy `config.yaml.dist` as a starting point:
-
-```bash
-mkdir -p ~/.config/llama-server-helper
-cp config.yaml.dist ~/.config/llama-server-helper/config.yaml
-```
-
-### Global Defaults
+`$XDG_CONFIG_HOME/llama-server-helper/config.yaml` (default `~/.config/...`). See `config.yaml.dist`.
 
 ```yaml
-defaults:
-  runner: native              # podman | docker | native
-  model_dir: /models          # mount path inside container (podman/docker)
-  port: 8001
-  container_name: llamacpp
-  image: ghcr.io/ggml-org/llama.cpp:server-cuda13
-  host_model_path: /path/to/models  # local directory containing .gguf files
-  llama_server_path: ""       # binary name for native mode (looked up in PATH)
+runner: native                 # native | docker | podman
+models_dir: ~/models           # host dir with .gguf files
+container_models_dir: /models  # mount point inside the container
+port: 8001
+host: 0.0.0.0
+container_name: llamacpp       # container is named <container_name>-<label>
+image: ghcr.io/ggml-org/llama.cpp:server-cuda13
+pull: newer                    # missing | newer | always | never
+gpu_args:
+  podman: ["--device", "nvidia.com/gpu=all"]
+  docker: ["--gpus", "all"]
+llama_server: llama-server     # native binary
+model_defaults:                # inherited by every model
+  jinja: true
+models: []                     # optional inline entries
 ```
 
-### Model Entries
+The tool never rewrites `config.yaml`. Everything it writes goes to `models.d/<label>.yaml` next to it.
 
-Each model has a label, the `.gguf` filename, and its params string. Multiple labels can point to the same model file with different parameters.
+### Where models come from
 
-### Hugging Face Descriptions
+1. **Discovered**: every `*.gguf` in `models_dir` (first shard only, `mmproj*` skipped) is listed with
+   `model_defaults`. Nothing to configure.
+2. **`models.d/<label>.yaml`**: one file per model. Written by `add`, `pull` and the web UI, or by hand.
+   `label` defaults to the file name.
+3. **`models:` in config.yaml**: same shape, inline.
 
-Add an `hf_repo` field to fetch model descriptions from Hugging Face. When visiting the web UI, descriptions are fetched once and saved back to `config.yaml` — no need to re-fetch.
+A label defined twice is an error. A file referenced by an entry is no longer listed as discovered,
+and several labels can point at the same file with different parameters.
+
+### Model entry
 
 ```yaml
-models:
-  - label: qwen-reasoning
-    model: Qwen3.6-27B-IQ4_NL.gguf
-    hf_repo: Qwen/Qwen3.6-27B
-    params: "--jinja -fit on --ctx-size 150000 --reasoning on ..."
-
-  - label: qwen-chat
-    model: Qwen3.6-27B-IQ4_NL.gguf
-    hf_repo: Qwen/Qwen3.6-27B
-    params: "--jinja -fit on --ctx-size 150000 --reasoning off ..."
+label: qwen-chat
+file: Qwen3.6-27B-IQ4_NL.gguf    # relative to models_dir
+description: ""
+hf_repo: Qwen/Qwen3.6-27B        # shown as a link
+port: 8002                       # optional per-model port
+ctx_size: 150000                 # --ctx-size
+n_gpu_layers: 99                 # --n-gpu-layers
+fit: "on"                        # --fit on|off
+n_predict: 8192                  # --n-predict
+temperature: 0.7                 # --temp
+top_p: 0.8                       # --top-p
+top_k: 20                        # --top-k
+min_p: 0.0                       # --min-p
+presence_penalty: 1.5            # --presence-penalty
+repeat_penalty: 1.1              # --repeat-penalty
+parallel: 1                      # --parallel
+batch_size: 2048                 # --batch-size
+ubatch_size: 512                 # --ubatch-size
+cache_type_k: q8_0               # --cache-type-k
+cache_type_v: q8_0               # --cache-type-v
+cache_ram: 4096                  # --cache-ram
+flash_attn: auto                 # --flash-attn on|off|auto
+jinja: true                      # --jinja
+reasoning: "on"                  # --reasoning on|off|auto (quote on/off in YAML)
+chat_template: ""                # --chat-template
+mmproj: mmproj-f16.gguf          # --mmproj, relative to models_dir
+threads: 16                      # --threads
+extra_args: "--cache-ram 4096"   # anything else, string or list
 ```
 
-### Runners
+Unset fields are not passed, so llama-server's own defaults apply. Each field is also an option of
+`llama-helper add` (`--ctx-size`, `--jinja/--no-jinja`, ...) and a field in the web form.
 
-| Runner | Command | GPU Flag | Model Path |
-|---|---|---|---|
-| `podman` | `podman run ...` | `--device nvidia.com/gpu=all` | Inside container (`model_dir/file.gguf`) |
-| `docker` | `docker run ...` | `--gpus all` | Inside container (`model_dir/file.gguf`) |
-| `native` | `llama-server ...` | N/A | Host path (`host_model_path/file.gguf`) |
+## Commands
 
-Override at runtime with `--mode podman|docker|native`.
+```
+llama-helper [--config PATH] [--runner native|docker|podman] COMMAND
+  init    [--models-dir D] [--runner R]
+  list    [--json]
+  start   LABEL [--port N] [--no-wait] [--foreground]
+  stop    [LABEL] [--timeout S]
+  status  [--json]
+  logs    LABEL [-n N] [-f]
+  add     FILE [--label L] [--force] [--<field> V ...] [--extra-args "..."]
+  rm      LABEL
+  pull    REPO_ID FILENAME [--label L] [--<field> V ...]
+  migrate [--write] [--all]
+  config  path | show
+  web     [--host H] [--port N]
+```
+
+`start` runs the server detached, logs to `$XDG_STATE_HOME/llama-server-helper/logs/<label>.log`
+and waits until `/health` answers. State lives in `instances/<label>.json` next to the logs, so the
+CLI and the web UI always agree, even after restarting either. One instance per port; a model with
+its own `port:` can run alongside another.
+
+`pull` downloads with `huggingface_hub` (resume and `HF_TOKEN` supported) into `models_dir` and
+registers the file.
+
+## Runners
+
+| Runner   | Command            | GPU flag (configurable via `gpu_args`) | Model path                     |
+|----------|--------------------|----------------------------------------|--------------------------------|
+| `native` | `llama-server ...` | none                                   | `models_dir/file.gguf`         |
+| `docker` | `docker run ...`   | `--gpus all`                           | `container_models_dir/file.gguf` |
+| `podman` | `podman run ...`   | `--device nvidia.com/gpu=all`          | `container_models_dir/file.gguf` |
+
+Override per invocation with `--runner`. `start --foreground` runs attached without a state file.
 
 ## Web UI
 
-A lightweight web interface is included for managing models via browser:
+`llama-helper web` serves a page listing every model with its parameters, Start/Stop/Logs buttons,
+an Add form (with a picker of discovered files) and a Pull-from-Hugging-Face page with progress.
+
+## Upgrading from the v1 config
 
 ```bash
-./webui.py
+llama-helper migrate           # preview the converted files
+llama-helper migrate --write   # apply: config.yaml -> config.yaml.bak, new config.yaml + models.d/*.yaml
 ```
 
-Then open http://localhost:5000. The UI shows all configured models with their descriptions and parameters, with Start/Stop buttons to manage the server.
+The `defaults:` block is flattened to the top level (`host_model_path` → `models_dir`, `model_dir` →
+`container_models_dir`, `llama_server_path` → `llama_server`). Each model becomes a `models.d` file:
+`model` → `file`, and the `params` string is parsed into the structured fields above, with anything
+unknown kept in `extra_args`. Models whose `.gguf` is no longer in `models_dir` are skipped and
+listed (pass `--all` to migrate them too); they remain in `config.yaml.bak`. The loader refuses the
+old format and points at this command.
 
-## Requirements
+## Development
 
-- Python 3 with PyYAML (`pip install pyyaml`)
-- Podman / Docker / llama-server binary (depending on runner)
-- Flask (`pip install flask`) for the web UI
+```bash
+uv run pytest
+```
+
+Tests use a fake `llama-server` (`tests/fake_llama_server.py`), so no GPU or network is needed.

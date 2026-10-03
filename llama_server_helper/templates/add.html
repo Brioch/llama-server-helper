@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block content %}
+{% if editing %}
+<h2>Edit {{ editing.label }}</h2>
+<p class="dim">Saves to <code>{{ cfg.models_d }}/{{ editing.label }}.yaml</code>{% if editing.source == 'discovered' %} (currently discovered, no file yet){% endif %}. Empty fields inherit <code>model_defaults</code>.</p>
+{% else %}
+<h2>Add a model</h2>
+<p class="dim">Writes <code>{{ cfg.models_d }}/&lt;label&gt;.yaml</code>. Empty fields inherit <code>model_defaults</code>.</p>
+{% endif %}
+{% if error %}<div class="card error-card">{{ error }}</div>{% endif %}
+<form method="post" class="card form">
+  <label>File <input name="file" list="ggufs" required value="{{ form.get('file', '') }}" placeholder="model.gguf (relative to models_dir)"></label>
+  <datalist id="ggufs">{% for f in files %}<option value="{{ f }}">{% endfor %}</datalist>
+  <label>Label <input name="label" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" value="{{ form.get('label', '') }}"></label>
+  <label>Description <input name="description" value="{{ form.get('description', '') }}"></label>
+  <label>HF repo <input name="hf_repo" value="{{ form.get('hf_repo', '') }}" placeholder="org/model"></label>
+  <label>Port <input name="port" type="number" value="{{ form.get('port', '') }}" placeholder="{{ cfg.settings.port }}"></label>
+  <div class="grid">
+  {% for name, (flag, kind) in fields.items() %}
+    <label>{{ name }} <small>{{ flag }}</small>
+    {% if kind == 'bool' %}
+      <select name="{{ name }}"><option value="">inherit</option><option value="true" {{ 'selected' if form.get(name) == 'true' }}>yes</option><option value="false" {{ 'selected' if form.get(name) == 'false' }}>no</option></select>
+    {% elif kind == 'tristate' %}
+      <select name="{{ name }}"><option value="">inherit</option>{% for o in ['on', 'off', 'auto'] %}<option {{ 'selected' if form.get(name) == o }}>{{ o }}</option>{% endfor %}</select>
+    {% elif kind == 'int' %}
+      <input name="{{ name }}" type="number" step="1" value="{{ form.get(name, '') }}">
+    {% elif kind == 'float' %}
+      <input name="{{ name }}" type="number" step="any" value="{{ form.get(name, '') }}">
+    {% else %}
+      <input name="{{ name }}" value="{{ form.get(name, '') }}">
+    {% endif %}
+    </label>
+  {% endfor %}
+  </div>
+  <label>Extra args <input name="extra_args" value="{{ form.get('extra_args', '') }}" placeholder="--cache-ram 4096 -fit on"></label>
+  {% if not editing %}<label class="inline"><input type="checkbox" name="force"> overwrite an existing models.d entry</label>{% endif %}
+  <button class="btn btn-start" type="submit">Save</button>
+</form>
+{% endblock %}

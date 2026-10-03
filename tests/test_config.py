@@ -1,0 +1,141 @@
+import dataclasses
+
+import pytest
+import yaml
+
+from llama_server_helper import config as C
+
+
+def test_fields_match_dataclass():
+    names = {f.name for f in dataclasses.fields(C.Model)}
+    assert set(C.FIELDS) <= names
+    assert set(C.META_FIELDS) <= names
+
+
+def test_load_merges_defaults(env):
+    cfg = C.load()
+    a = cfg.models["a"]
+    assert a.ctx_size == 4096 and a.temperature == 0.5
+    assert a.source == "config.yaml" and a.exists
+
+
+def test_models_d_entry_and_override(env):
+    env.models_d.mkdir()
+    (env.models_d / "x.yaml").write_text("file: b.gguf\nctx_size: 8\nextra_args: '--foo \"x y\"'\n")
+    cfg = C.load()
+    x = cfg.models["x"]
+    assert x.ctx_size == 8 and x.extra_args == ["--foo", "x y"] and x.source == "models.d/x.yaml"
+    assert "b" not in cfg.models  # b.gguf is now referenced
+
+
+def test_duplicate_label_errors(env):
+    env.models_d.mkdir()
+    (env.models_d / "a.yaml").write_text("file: b.gguf\n")
+    with pytest.raises(C.Error, match="defined twice.*config.yaml.*models.d/a.yaml"):
+        C.load()
+
+
+def test_discovery(env):
+    cfg = C.load()
+    assert "b" in cfg.models and cfg.models["b"].source == "discovered"
+    assert cfg.models["b"].ctx_size == 4096
+    assert cfg.models["big"].file == "big-00001-of-00002.gguf"
+    assert not any(m.file.startswith("mmproj") for m in cfg.models.values())
+    assert sum(1 for m in cfg.models.values() if m.file == "a.gguf") == 1
+
+
+def test_two_labels_one_file(env):
+    env.models_d.mkdir()
+    (env.models_d / "a2.yaml").write_text("file: a.gguf\n")
+    cfg = C.load()
+    assert cfg.models["a"].file == cfg.models["a2"].file == "a.gguf"
+
+
+def test_missing_file_flagged(env):
+    env.models_d.mkdir()
+    (env.models_d / "gone.yaml").write_text("file: gone.gguf\n")
+    assert C.load().models["gone"].exists is False
+
+
+def test_model_args():
+    m = C.Model(label="m", file="f.gguf", ctx_size=10, jinja=True, flash_attn="auto",
+                mmproj="mm.gguf", temperature=0.7, extra_args=["--foo", "x y"])
+    args = C.model_args(m, lambda p: f"/models/{p}")
+    assert args == ["--ctx-size", "10", "--temp", "0.7", "--flash-attn", "auto", "--jinja",
+                    "--mmproj", "/models/mm.gguf", "--foo", "x y"]
+    assert C.model_args(C.Model(label="m", file="f", jinja=False), str) == []
+
+
+def test_coerce_types_and_yaml_on():
+    e = C.coerce({"fit": True, "reasoning": "off", "ctx_size": "4096", "jinja": "yes", "extra_args": "-a b"}, "t")
+    assert e == {"fit": "on", "reasoning": "off", "ctx_size": 4096, "jinja": True, "extra_args": ["-a", "b"]}
+    with pytest.raises(C.Error, match="ctx_size must be int"):
+        C.coerce({"ctx_size": "lots"}, "t")
+    with pytest.raises(C.Error, match="unknown key 'ctx-size' \\(did you mean ctx_size\\?\\)"):
+        C.coerce({"ctx-size": 1}, "t")
+    assert C.coerce({"ctx_size": ""}, "t") == {}
+
+
+def test_missing_config_message(env):
+    env.config_path.unlink()
+    with pytest.raises(C.Error, match="llama-helper init"):
+        C.load()
+
+
+def test_v1_format_detected(env):
+    env.config_path.write_text("defaults:\n  runner: native\nmodels: []\n")
+    with pytest.raises(C.Error, match="old format"):
+        C.load()
+
+
+def test_bad_settings(env):
+    env.config_path.write_text(f"models_dir: {env.models_dir}\nrunner: podmam\n")
+    with pytest.raises(C.Error, match="unknown runner 'podmam'"):
+        C.load()
+    env.config_path.write_text(f"models_dir: {env.models_dir}\nhost_model_path: x\n")
+    with pytest.raises(C.Error, match="unknown setting 'host_model_path'"):
+        C.load()
+
+
+def test_relative_models_dir(env):
+    (env.config_dir / "m").mkdir()
+    env.config_path.write_text("models_dir: m\n")
+    assert C.load().settings.models_dir == (env.config_dir / "m").resolve()
+
+
+def test_write_model(env):
+    cfg = C.load()
+    before = env.config_path.read_bytes()
+    p = C.write_model(cfg, {"label": "x", "file": "b.gguf", "ctx_size": "8", "description": ""})
+    assert p == env.models_d / "x.yaml"
+    assert yaml.safe_load(p.read_text()) == {"label": "x", "file": "b.gguf", "ctx_size": 8}
+    assert env.config_path.read_bytes() == before
+    with pytest.raises(C.Error, match="--force"):
+        C.write_model(cfg, {"label": "x", "file": "b.gguf"})
+    C.write_model(cfg, {"label": "x", "file": "b.gguf", "ctx_size": 9}, force=True)
+    assert C.load().models["x"].ctx_size == 9
+    with pytest.raises(C.Error, match="edit that file"):
+        C.write_model(cfg, {"label": "a", "file": "a.gguf"})
+    with pytest.raises(C.Error, match="invalid label"):
+        C.write_model(cfg, {"label": "../x", "file": "a.gguf"})
+
+
+def test_remove_model(env):
+    cfg = C.load()
+    C.write_model(cfg, {"label": "x", "file": "b.gguf"})
+    cfg = C.load()
+    C.remove_model(cfg, "x")
+    assert not (env.models_d / "x.yaml").exists()
+    with pytest.raises(C.Error, match="remove it by hand"):
+        C.remove_model(cfg, "a")
+    with pytest.raises(C.Error, match="no models.d entry"):
+        C.remove_model(cfg, "nope")
+
+
+def test_init_config(env):
+    env.config_path.unlink()
+    C.init_config(env.config_path, str(env.models_dir), "podman")
+    cfg = C.load()
+    assert cfg.settings.runner == "podman" and cfg.models["a"].jinja is True
+    with pytest.raises(C.Error, match="already exists"):
+        C.init_config(env.config_path, str(env.models_dir))

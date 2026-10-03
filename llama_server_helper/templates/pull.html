@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Pull from Hugging Face</h2>
+{% if error %}<div class="card error-card">{{ error }}</div>{% endif %}
+{% if job %}
+<div class="card" id="job" data-job="{{ job.id }}">
+  <div><code>{{ job.repo_id }}</code> / <code>{{ job.filename }}</code></div>
+  <progress data-role="bar" max="100" value="0"></progress>
+  <div data-role="text" class="dim">starting…</div>
+  <p><a href="{{ url_for('index') }}">Back to models</a></p>
+</div>
+{% else %}
+<form method="post" class="card form">
+  <label>Repo id <input name="repo_id" required value="{{ form.get('repo_id', '') }}" placeholder="unsloth/Qwen3-8B-GGUF"></label>
+  <label>Filename <input name="filename" required value="{{ form.get('filename', '') }}" placeholder="Qwen3-8B-Q4_K_M.gguf"></label>
+  <label>Label <input name="label" value="{{ form.get('label', '') }}" placeholder="default: from filename"></label>
+  <button class="btn btn-start" type="submit">Download</button>
+</form>
+{% endif %}
+{% endblock %}

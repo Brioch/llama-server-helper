@@ -1,0 +1,88 @@
+import json
+import os
+import signal
+
+import pytest
+import yaml
+
+from llama_server_helper import process as P
+from llama_server_helper.cli import main
+
+
+@pytest.fixture(autouse=True)
+def cleanup(env):
+    yield
+    for inst in P.list_instances():
+        try:
+            os.killpg(inst.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def test_no_config_hint(env, capsys):
+    env.config_path.unlink()
+    assert main(["list"]) == 1
+    assert "llama-helper init" in capsys.readouterr().err
+
+
+def test_init_and_list(env, capsys):
+    env.config_path.unlink()
+    assert main(["init", "--models-dir", str(env.models_dir), "--runner", "podman"]) == 0
+    assert main(["init", "--models-dir", str(env.models_dir)]) == 1
+    assert main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert "discovered" in out and "big-00001-of-00002.gguf" in out
+
+
+def test_list_json(env, capsys):
+    assert main(["list", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert [m["label"] for m in data] == ["a", "b", "big"]
+    assert data[0]["source"] == "config.yaml" and data[0]["state"] is None
+
+
+def test_add_rm(env, capsys):
+    assert main(["add", "b.gguf", "--label", "bee", "--ctx-size", "8192", "--jinja", "--flash-attn", "on",
+                 "--temperature", "0.3", "--extra-args", "--cache-ram 4096", "--description", "d"]) == 0
+    data = yaml.safe_load((env.models_d / "bee.yaml").read_text())
+    assert data == {"label": "bee", "file": "b.gguf", "ctx_size": 8192, "flash_attn": "on", "jinja": True,
+                    "temperature": 0.3, "extra_args": ["--cache-ram", "4096"], "description": "d"}
+    assert main(["add", "b.gguf", "--label", "bee"]) == 1
+    assert "--force" in capsys.readouterr().err
+    assert main(["add", "nope.gguf"]) == 0
+    assert "warning" in capsys.readouterr().err
+    assert main(["rm", "nope"]) == 0 and main(["rm", "a"]) == 1
+
+
+def test_start_status_stop(env, capsys):
+    assert main(["start", "a"]) == 0
+    assert " ok" in capsys.readouterr().out
+    assert main(["status"]) == 0
+    assert "running" in capsys.readouterr().out
+    assert main(["list"]) == 0
+    assert "running" in capsys.readouterr().out
+    assert main(["logs", "a", "-n", "1"]) == 0
+    assert "--alias" in capsys.readouterr().out
+    assert main(["start", "a"]) == 1
+    assert main(["stop"]) == 0
+    assert main(["status"]) == 0
+    assert "nothing running" in capsys.readouterr().out
+
+
+def test_start_no_wait_and_stop_label(env, capsys):
+    assert main(["start", "a", "--no-wait"]) == 0
+    assert main(["stop", "a"]) == 0
+    assert main(["stop", "a"]) == 1
+
+
+def test_config_show_and_runner_override(env, capsys):
+    assert main(["--runner", "podman", "config", "show"]) == 0
+    out = capsys.readouterr().out
+    assert "podman (overridden" in out and '"a"' in out
+    assert main(["config", "path"]) == 0
+    assert capsys.readouterr().out.strip() == str(env.config_path)
+
+
+def test_bad_runner_choice(env):
+    with pytest.raises(SystemExit):
+        main(["--runner", "nope", "list"])

@@ -1,0 +1,256 @@
+"""Detached llama-server instances tracked by state files under $XDG_STATE_HOME."""
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from collections import deque
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from pathlib import Path
+
+from . import runner as R
+from .config import Config, Error, state_dir
+
+
+@dataclass
+class Instance:
+    label: str
+    file: str
+    runner: str
+    pid: int
+    proc_start: int | None
+    container: str | None
+    host: str
+    port: int
+    log: str
+    started_at: str
+    command: list[str]
+
+
+@dataclass
+class Status:
+    instance: Instance
+    state: str  # starting | running | dead
+    health: str  # ok | loading | down
+
+
+def instances_dir() -> Path:
+    return state_dir() / "instances"
+
+
+def log_path(label: str) -> Path:
+    return state_dir() / "logs" / f"{label}.log"
+
+
+def _state_path(label: str) -> Path:
+    return instances_dir() / f"{label}.json"
+
+
+def _write(inst: Instance) -> None:
+    instances_dir().mkdir(parents=True, exist_ok=True)
+    tmp = _state_path(inst.label).with_suffix(".tmp")
+    tmp.write_text(json.dumps(asdict(inst)))
+    os.replace(tmp, _state_path(inst.label))
+
+
+def list_instances() -> list[Instance]:
+    if not instances_dir().is_dir():
+        return []
+    out = []
+    for p in sorted(instances_dir().glob("*.json")):
+        try:
+            out.append(Instance(**json.loads(p.read_text())))
+        except (ValueError, TypeError):
+            p.unlink(missing_ok=True)
+    return out
+
+
+# ---------------------------------------------------------------- liveness
+
+def _proc_stat(pid: int) -> list[str] | None:
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    return text.rsplit(")", 1)[1].split()  # fields from `state` (3rd) onward
+
+
+def proc_start(pid: int) -> int | None:
+    fields = _proc_stat(pid)
+    return int(fields[19]) if fields else None  # field 22 (starttime), 0-based 19 after `state`
+
+
+def _pid_alive(pid: int, start: int | None = None) -> bool:
+    try:
+        os.waitpid(pid, os.WNOHANG)  # reap a zombie child if we are its parent
+    except ChildProcessError:
+        pass
+    fields = _proc_stat(pid)
+    if not fields or fields[0] in ("Z", "X"):
+        return False
+    return start is None or int(fields[19]) == start
+
+
+def _alive(inst: Instance) -> bool:
+    if _pid_alive(inst.pid, inst.proc_start):
+        return True
+    if inst.container:
+        engine = shutil.which(inst.runner)
+        return bool(engine) and R.container_state(engine, inst.container) == "running"
+    return False
+
+
+def health(host: str, port: int) -> str:
+    h = "127.0.0.1" if host in ("", "0.0.0.0") else host
+    try:
+        with urllib.request.urlopen(f"http://{h}:{port}/health", timeout=1) as r:
+            return "ok" if r.status == 200 else "down"
+    except urllib.error.HTTPError as e:
+        return "loading" if e.code == 503 else "down"
+    except Exception:
+        return "down"
+
+
+def status() -> list[Status]:
+    """Live instances plus, once, any that died since the last call (their state file is removed)."""
+    out = []
+    for inst in list_instances():
+        if not _alive(inst):
+            _state_path(inst.label).unlink(missing_ok=True)
+            out.append(Status(inst, "dead", "down"))
+            continue
+        h = health(inst.host, inst.port)
+        out.append(Status(inst, "running" if h == "ok" else "starting", h))
+    return out
+
+
+def tail_log(label: str, n: int = 100) -> str:
+    p = log_path(label)
+    if not p.is_file():
+        return ""
+    with open(p, errors="replace") as f:
+        return "".join(deque(f, maxlen=n))
+
+
+# ---------------------------------------------------------------- start / stop
+
+def _check_port_free(host: str, port: int) -> None:
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host or "0.0.0.0", port))
+        except OSError:
+            raise Error(f"port {port} is already in use")
+
+
+def prepare(cfg: Config, label: str, runner: str | None = None, port: int | None = None):
+    """Validate and build the command. Returns (model, runner, port, cmd, container)."""
+    model = cfg.get(label)
+    if not model.exists:
+        raise Error(f"model file '{model.file}' not found in {cfg.settings.models_dir}")
+    runner = runner or cfg.settings.runner
+    port = port or model.port or cfg.settings.port
+    for st in status():
+        if st.state == "dead":
+            continue
+        if st.instance.label == label:
+            raise Error(f"'{label}' is already running (pid {st.instance.pid}); run: llama-helper stop {label}")
+        if st.instance.port == port:
+            raise Error(f"'{st.instance.label}' is running on port {port}; stop it first or pass --port")
+    cmd = R.command(cfg, model, runner, port)
+    container = R.container_name(cfg.settings, label) if runner != "native" else None
+    if container:
+        state = R.container_state(cmd[0], container)
+        if state == "running":
+            raise Error(f"container '{container}' is running but not tracked; run: llama-helper stop {label}")
+        if state:
+            R.rm_container(cmd[0], container)
+    _check_port_free(cfg.settings.host, port)
+    return model, runner, port, cmd, container
+
+
+def start(cfg: Config, label: str, runner: str | None = None, port: int | None = None) -> Instance:
+    model, runner, port, cmd, container = prepare(cfg, label, runner, port)
+    log = log_path(label)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "wb") as f:
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+    inst = Instance(
+        label=label, file=model.file, runner=runner, pid=proc.pid, proc_start=proc_start(proc.pid),
+        container=container, host=cfg.settings.host, port=port, log=str(log),
+        started_at=datetime.now().astimezone().isoformat(timespec="seconds"), command=cmd,
+    )
+    _write(inst)
+    return inst
+
+
+def wait_ready(inst: Instance, timeout: float = 180, tick=None) -> None:
+    """Block until /health is ok. Raises Error with the log tail if the process dies."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _alive(inst):
+            _state_path(inst.label).unlink(missing_ok=True)
+            raise Error(f"'{inst.label}' exited during startup. Last log lines:\n{tail_log(inst.label, 20)}")
+        if health(inst.host, inst.port) == "ok":
+            return
+        if tick:
+            tick()
+        time.sleep(0.5)
+    raise Error(f"'{inst.label}' did not become healthy within {int(timeout)}s (still running)")
+
+
+def _terminate(pid: int, timeout: float) -> None:
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid):
+            return
+        time.sleep(0.1)
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
+
+
+def stop(cfg: Config, label: str | None = None, timeout: int = 10) -> str:
+    """Stop one instance; with no label, the single running one. Returns the label."""
+    live = [st.instance for st in status() if st.state != "dead"]
+    if label is None:
+        if not live:
+            raise Error("nothing is running")
+        if len(live) > 1:
+            raise Error("several instances are running; pass a label: " + ", ".join(i.label for i in live))
+        inst = live[0]
+    else:
+        inst = next((i for i in live if i.label == label), None)
+        if inst is None:
+            # Untracked container left over from a crash?
+            engine = shutil.which(cfg.settings.runner) if cfg.settings.runner != "native" else None
+            name = R.container_name(cfg.settings, label)
+            if engine and R.container_state(engine, name):
+                R.stop_container(engine, name, timeout)
+                R.rm_container(engine, name)
+                return label
+            raise Error(f"'{label}' is not running")
+    if inst.container:
+        engine = shutil.which(inst.runner)
+        if engine:
+            R.stop_container(engine, inst.container, timeout)
+            R.rm_container(engine, inst.container)
+    _terminate(inst.pid, timeout)
+    _state_path(inst.label).unlink(missing_ok=True)
+    return inst.label
