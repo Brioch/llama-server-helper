@@ -330,7 +330,7 @@ def cmd_add(cfg: C.Config, args) -> int:
 
 def cmd_pull(cfg: C.Config, args) -> int:
     from . import hf
-    path = hf.pull(cfg, args.repo_id, args.filename, args.label, _entry_from_args(args), force=args.force)
+    path = hf.pull(cfg, C.parse_repo_id(args.repo_id), args.filename, args.label, _entry_from_args(args), force=args.force)
     print(f"wrote {path}")
     return 0
 

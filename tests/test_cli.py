@@ -106,6 +106,8 @@ def test_list_shows_metadata_and_tags(env, capsys):
     qwen_like(env.models_dir / "b.gguf")
     assert main(["add", "b.gguf", "--label", "bee", "--tags", "chat, Reasoning"]) == 0
     assert yaml.safe_load((env.models_d / "bee.yaml").read_text())["tags"] == ["chat", "reasoning"]
+    assert main(["add", "b.gguf", "--label", "hub", "--hf-repo", "https://huggingface.co/org/m"]) == 0
+    assert yaml.safe_load((env.models_d / "hub.yaml").read_text())["hf_repo"] == "org/m"
     capsys.readouterr()
     assert main(["list"]) == 0
     line = next(l for l in capsys.readouterr().out.splitlines() if l.strip().startswith("bee"))
@@ -149,3 +151,19 @@ def test_fav_unfav_and_list(env, capsys):
     assert main(["fav", "nope"]) == 1 and "unknown model" in capsys.readouterr().err
     assert main(["unfav", "b"]) == 0
     assert not (env.config_dir / "favorites.yaml").exists()
+
+
+def test_pull_accepts_url(env, monkeypatch):
+    import shutil
+    from llama_server_helper import hf
+
+    def fake_download(repo_id, filename, local_dir, **kw):
+        assert repo_id == "org/m"
+        dst = f"{local_dir}/{filename}"
+        shutil.copy(env.models_dir / "a.gguf", dst)
+        return dst
+
+    monkeypatch.setattr(hf, "hf_hub_download", fake_download)
+    assert main(["pull", "https://huggingface.co/org/m/blob/main/c.gguf", "c.gguf"]) == 0
+    assert yaml.safe_load((env.models_d / "c.yaml").read_text())["hf_repo"] == "org/m"
+    assert main(["pull", "not a repo", "c.gguf"]) == 1

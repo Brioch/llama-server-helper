@@ -107,6 +107,10 @@ def test_add_form(env, client):
     r = client.post("/add", data={"file": "b.gguf", "label": "bad label"})
     assert r.status_code == 400 and "invalid label" in r.get_data(as_text=True)
     assert client.get("/add?file=b.gguf").status_code == 200
+    r = client.post("/add", data={"file": "b.gguf", "label": "hub", "hf_repo": "https://hf.co/org/m/tree/main"})
+    assert r.status_code == 302 and yaml.safe_load((env.models_d / "hub.yaml").read_text())["hf_repo"] == "org/m"
+    r = client.post("/add", data={"file": "b.gguf", "label": "bee2", "hf_repo": "not a repo"})
+    assert r.status_code == 400 and "invalid repo id" in r.get_data(as_text=True)
 
 
 def test_edit(env, client):
@@ -158,7 +162,7 @@ def test_pull_job(env, client, monkeypatch):
         return dst
 
     monkeypatch.setattr(hf, "hf_hub_download", fake_download)
-    r = client.post("/pull", data={"repo_id": "org/m", "filename": "c.gguf"})
+    r = client.post("/pull", data={"repo_id": "https://huggingface.co/org/m", "filename": "c.gguf"})
     assert r.status_code == 302
     job_id = r.headers["Location"].rsplit("/", 1)[-1]
     assert client.get(f"/pull/{job_id}").status_code == 200
@@ -167,6 +171,7 @@ def test_pull_job(env, client, monkeypatch):
         time.sleep(0.05)
     job = client.get(f"/api/jobs/{job_id}").get_json()
     assert job["state"] == "done" and job["done"] == 10 and (env.models_d / "c.yaml").is_file()
+    assert job["repo_id"] == "org/m"
     assert client.get("/api/jobs/zzz").status_code == 404
     assert client.post("/pull", data={"repo_id": "", "filename": ""}).status_code == 400
 
@@ -187,7 +192,9 @@ def test_defaults_page(env, client):
 
 def test_hf_files_api(env, client, monkeypatch):
     monkeypatch.setattr(hf, "list_gguf", lambda repo: [{"path": "x.gguf", "size": 3, "shards": 1}])
-    assert client.get("/api/hf/files?repo=org/m").get_json() == {"files": [{"path": "x.gguf", "size": 3, "shards": 1}]}
+    assert client.get("/api/hf/files?repo=org/m").get_json() == {"repo": "org/m", "files": [{"path": "x.gguf", "size": 3, "shards": 1}]}
+    assert client.get("/api/hf/files?repo=https://huggingface.co/org/m/tree/main").get_json()["repo"] == "org/m"
+    assert client.get("/api/hf/files?repo=not a repo").status_code == 400
     assert client.get("/api/hf/files").status_code == 400
 
 

@@ -334,6 +334,7 @@ if (listBtn) {
     showMsg('');
     try {
       const d = await api(`/api/hf/files?repo=${encodeURIComponent(repo)}`);
+      document.getElementById('repo-id').value = d.repo;
       pick.replaceChildren();
       const first = document.createElement('option');
       first.value = '';

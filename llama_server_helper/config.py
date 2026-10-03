@@ -242,6 +242,17 @@ def check_label(label: str) -> str:
     return label
 
 
+def parse_repo_id(s: str) -> str:
+    """'org/name', or a huggingface.co / hf.co URL to it (any /tree, /blob, /resolve suffix)."""
+    repo = s.strip()
+    m = re.match(r"https?://(?:www\.)?(?:huggingface\.co|hf\.co)/([^/?#]+/[^/?#]+)", repo)
+    if m:
+        repo = m.group(1)
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        raise Error(f"invalid repo id {s!r}")
+    return repo
+
+
 # ---------------------------------------------------------------- settings
 
 @dataclass
@@ -438,6 +449,8 @@ def write_model(cfg: Config, entry: dict, force: bool = False) -> Path:
     if "label" not in entry or "file" not in entry:
         raise Error("a model needs at least 'label' and 'file'")
     label = check_label(entry["label"])
+    if "hf_repo" in entry:
+        entry["hf_repo"] = parse_repo_id(entry["hf_repo"])
     existing = cfg.models.get(label)
     if existing is not None and existing.source == cfg.path.name:
         raise Error(f"'{label}' is defined in {cfg.path}; edit that file by hand")
@@ -475,6 +488,7 @@ def set_favorite(cfg: Config, label: str, on: bool) -> bool:
 
 def set_hf_repo(cfg: Config, label: str, repo: str) -> Path:
     """Record a model's Hugging Face repo, in its models.d file (created for discovered models)."""
+    repo = parse_repo_id(repo)
     m = cfg.get(label)
     if m.source == cfg.path.name:
         raise Error(f"'{label}' is defined in {cfg.path}; add 'hf_repo: {repo}' there by hand")

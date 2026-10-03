@@ -212,3 +212,13 @@ def test_favorites(env):
     (env.config_dir / "favorites.yaml").write_text("a: 1\n")
     with pytest.raises(C.Error, match="expected a list"):
         C.load()
+
+
+def test_parse_repo_id():
+    for s in ("org/m", " org/m ", "https://huggingface.co/org/m", "https://huggingface.co/org/m/",
+              "https://huggingface.co/org/m/tree/main", "https://hf.co/org/m/blob/main/x.gguf",
+              "https://www.huggingface.co/org/m?library=gguf"):
+        assert C.parse_repo_id(s) == "org/m"
+    for s in ("https://huggingface.co/org", "not a repo", "org/m/x"):
+        with pytest.raises(C.Error):
+            C.parse_repo_id(s)

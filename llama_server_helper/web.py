@@ -2,7 +2,6 @@
 
 import io
 import json
-import re
 import shlex
 import threading
 import time
@@ -268,9 +267,7 @@ def create_app(config_path=None, runner=None) -> Flask:
 
     @app.post("/api/models/<label>/hf-repo")
     def api_set_hf_repo(label):
-        repo = ((request.get_json(silent=True) or {}).get("repo") or "").strip()
-        if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
-            raise C.Error(f"invalid repo id {repo!r}")
+        repo = C.parse_repo_id((request.get_json(silent=True) or {}).get("repo") or "")
         cfg = load()
         C.set_hf_repo(cfg, label, repo)
         dismiss_find_jobs(label)
@@ -289,7 +286,8 @@ def create_app(config_path=None, runner=None) -> Flask:
         repo = request.args.get("repo", "").strip()
         if not repo:
             return jsonify(error="repo is required"), 400
-        return jsonify(files=hf.list_gguf(repo))
+        repo = C.parse_repo_id(repo)
+        return jsonify(repo=repo, files=hf.list_gguf(repo))
 
     def _prefill(m: C.Model) -> dict:
         out = {"label": m.label, "file": m.file}
@@ -350,6 +348,7 @@ def create_app(config_path=None, runner=None) -> Flask:
     def start_job(cfg: C.Config, repo_id: str, filename: str, label: str | None) -> str:
         if not repo_id or not filename:
             raise C.Error("repo id and filename are required")
+        repo_id = C.parse_repo_id(repo_id)
         if label:
             C.check_label(label)
         job_id = uuid.uuid4().hex[:8]

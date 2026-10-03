@@ -183,7 +183,7 @@ def test_web_find_and_use(env, local, hub):
     j = client.get(f"/api/jobs/{job}").get_json()
     assert j["state"] == "done" and j["result"]["best"] == "unsloth/Qwen3-8B-GGUF"
     assert client.post(f"/api/models/{label}/hf-repo", json={"repo": "bad repo"}).status_code == 400
-    assert client.post(f"/api/models/{label}/hf-repo", json={"repo": "unsloth/Qwen3-8B-GGUF"}).status_code == 200
+    assert client.post(f"/api/models/{label}/hf-repo", json={"repo": "https://huggingface.co/unsloth/Qwen3-8B-GGUF"}).status_code == 200
     assert C.load().models[label].hf_repo == "unsloth/Qwen3-8B-GGUF"
     html = client.get("/").get_data(as_text=True)
     assert html.count('data-action="find-repo"') == 2
