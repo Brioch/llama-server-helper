@@ -358,3 +358,19 @@ def test_job_stream(env, client, monkeypatch):
     finally:
         del web.JOBS["j1"]
     assert client.get("/api/jobs/nope/events").status_code == 404
+
+
+def test_review_web(env, client):
+    html = client.get("/").get_data(as_text=True)
+    assert 'value="rating-desc"' in html and html.count('data-action="rate"') == 15
+    assert client.post("/api/models/big/review", json={"rating": 5, "comment": "great"}).get_json() == {"rating": 5, "comment": "great"}
+    assert client.post("/api/models/big/review", json={"comment": ""}).get_json() == {"rating": 5, "comment": ""}
+    html = client.get("/").get_data(as_text=True)
+    assert 'data-rating="5"' in html and html.count('class="rate-star on"') == 5
+    assert client.post("/api/models/big/review", json={"rating": 9}).status_code == 400
+    assert client.post("/api/models/a/review", json={"rating": 3}).status_code == 400  # config.yaml
+    assert client.post("/api/models/nope/review", json={"rating": 3}).status_code == 404
+    # the edit form keeps the review
+    assert client.post("/edit/big", data={"file": "big-00001-of-00002.gguf", "label": "big", "threads": "4"}).status_code == 302
+    m = C.load().models["big"]
+    assert m.rating == 5 and m.threads == 4

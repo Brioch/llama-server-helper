@@ -136,6 +136,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("label")
     s = sub.add_parser("unfav", help="unstar a model")
     s.add_argument("label")
+    s = sub.add_parser("rate", help="rate a model from 1 to 5, with an optional comment")
+    s.add_argument("label")
+    s.add_argument("rating", type=int, choices=range(6), metavar="RATING", help="1-5, or 0 to clear")
+    s.add_argument("--comment", help="free text; '' clears it")
 
     s = sub.add_parser("start", help="start a model")
     s.add_argument("label")
@@ -218,12 +222,12 @@ def cmd_list(cfg: C.Config, args) -> int:
                 "info": infos[m.label] if m.exists else None, "favorite": m.favorite} for m in models]
         print(json.dumps(out, indent=2))
         return 0
-    rows = [["  LABEL", "SOURCE", "FILE", "FAMILY", "PARAMS", "QUANT", "DISK", "CTX", "STATE"]]
+    rows = [["  LABEL", "SOURCE", "FILE", "FAMILY", "PARAMS", "QUANT", "DISK", "CTX", "RATING", "STATE"]]
     for m in models:
         i = infos[m.label] if m.exists else {}
         rows.append([("★ " if m.favorite else "  ") + m.label, m.source, m.file + ("" if m.exists else "  (missing)"), i.get("family") or "-",
                      i.get("size_label") or "-", i.get("quant") or "-", gguf.human_bytes(i.get("disk")) or "-",
-                     str(m.ctx_size or "-"), live.get(m.label, "-")])
+                     str(m.ctx_size or "-"), f"{m.rating}/5" if m.rating else "-", live.get(m.label, "-")])
     print(_table(rows))
     return 0
 
@@ -377,6 +381,12 @@ def main(argv=None) -> int:
         if args.cmd in ("fav", "unfav"):
             on = C.set_favorite(cfg, args.label, args.cmd == "fav")
             print(f"{'starred' if on else 'unstarred'} '{args.label}'")
+            return 0
+        if args.cmd == "rate":
+            changes = {"rating": args.rating or None}
+            if args.comment is not None:
+                changes["comment"] = args.comment
+            print(f"wrote {C.set_review(cfg, args.label, changes)}")
             return 0
         if args.cmd == "rm":
             if any(st.instance.label == args.label and st.state != "dead" for st in P.status()):

@@ -243,6 +243,13 @@ document.addEventListener('click', async e => {
       }
       applyFilters();
       return;
+    } else if (action === 'rate') {
+      const n = Number(btn.dataset.value);
+      const d = await api(`/api/models/${encodeURIComponent(label)}/review`,
+                          {rating: Number(card.dataset.rating) === n ? null : n});  // clicking the current rating clears it
+      setRating(card, d.rating);
+      applyFilters();
+      return;
     } else if (action === 'cancel-confirm') {
       card.querySelector('[data-role=confirm]').hidden = true;
       return;
@@ -383,6 +390,26 @@ function setStar(card, on) {
   star.setAttribute('aria-pressed', String(on));
   star.title = on ? 'Remove from favorites' : 'Add to favorites';
 }
+
+function setRating(card, rating) {
+  card.dataset.rating = rating || 0;
+  for (const star of card.querySelectorAll('[data-action=rate]')) {
+    star.classList.toggle('on', Number(star.dataset.value) <= (rating || 0));
+  }
+}
+
+document.addEventListener('change', async e => {
+  const input = e.target.closest('.model-card [data-role=comment]');
+  if (!input) return;
+  showMsg('');
+  try {
+    const d = await api(`/api/models/${encodeURIComponent(input.closest('.model-card').dataset.label)}/review`,
+                        {comment: input.value});
+    input.value = d.comment;
+  } catch (err) {
+    showMsg(err.message);
+  }
+});
 
 const filterBox = document.getElementById('filters');
 if (filterBox) {

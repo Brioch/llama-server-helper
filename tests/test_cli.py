@@ -167,3 +167,14 @@ def test_pull_accepts_url(env, monkeypatch):
     assert main(["pull", "https://huggingface.co/org/m/blob/main/c.gguf", "c.gguf"]) == 0
     assert yaml.safe_load((env.models_d / "c.yaml").read_text())["hf_repo"] == "org/m"
     assert main(["pull", "not a repo", "c.gguf"]) == 1
+
+
+def test_rate(env, capsys):
+    assert main(["rate", "b", "4", "--comment", "solid"]) == 0
+    assert yaml.safe_load((env.models_d / "b.yaml").read_text())["rating"] == 4
+    capsys.readouterr()
+    assert main(["list"]) == 0
+    assert "4/5" in next(l for l in capsys.readouterr().out.splitlines() if l.strip().startswith("b "))
+    assert main(["rate", "b", "0"]) == 0
+    assert yaml.safe_load((env.models_d / "b.yaml").read_text()) == {"label": "b", "file": "b.gguf", "comment": "solid"}
+    assert main(["rate", "a", "3"]) == 1  # defined in config.yaml

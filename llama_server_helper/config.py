@@ -76,7 +76,8 @@ FIELDS: dict[str, tuple[str, str]] = {
     "split_mode": ("--split-mode", "str"),
     "seed": ("--seed", "int"),
 }
-META_FIELDS = {"label": "str", "file": "str", "description": "str", "hf_repo": "str", "port": "int", "tags": "tags"}
+META_FIELDS = {"label": "str", "file": "str", "description": "str", "hf_repo": "str", "port": "int", "tags": "tags",
+               "rating": "rating", "comment": "str"}
 TRISTATE = ("on", "off", "auto")
 
 
@@ -88,6 +89,8 @@ class Model:
     hf_repo: str = ""
     port: int | None = None
     tags: list[str] = field(default_factory=list)
+    rating: int | None = None
+    comment: str = ""
     ctx_size: int | None = None
     n_gpu_layers: int | None = None
     fit: str | None = None
@@ -154,6 +157,10 @@ def _coerce_value(name: str, kind: str, value, where: str):
             if isinstance(value, bool):
                 raise ValueError
             return int(value)
+        if kind == "rating":
+            if isinstance(value, bool) or int(value) not in range(1, 6):
+                raise ValueError
+            return int(value)
         if kind == "float":
             return float(value)
         if kind == "str":
@@ -182,7 +189,8 @@ def _coerce_value(name: str, kind: str, value, where: str):
             raise ValueError
     except (TypeError, ValueError):
         pass
-    expected = {"tristate": "one of on/off/auto", "tags": "a list or comma-separated string"}.get(kind, kind)
+    expected = {"tristate": "one of on/off/auto", "tags": "a list or comma-separated string",
+                "rating": "an integer from 1 to 5"}.get(kind, kind)
     raise Error(f"{where}: {name} must be {expected}, got {value!r}")
 
 
@@ -492,12 +500,27 @@ def set_hf_repo(cfg: Config, label: str, repo: str) -> Path:
     m = cfg.get(label)
     if m.source == cfg.path.name:
         raise Error(f"'{label}' is defined in {cfg.path}; add 'hf_repo: {repo}' there by hand")
+    return _update_entry(cfg, m, {"hf_repo": repo})
+
+
+def set_review(cfg: Config, label: str, changes: dict) -> Path:
+    """Set a model's rating (1-5) and/or comment in its models.d file; None or "" clears one."""
+    if not changes or set(changes) - {"rating", "comment"}:
+        raise Error("a review sets 'rating' and/or 'comment'")
+    m = cfg.get(label)
+    if m.source == cfg.path.name:
+        raise Error(f"'{label}' is defined in {cfg.path}; rate it there by hand")
+    return _update_entry(cfg, m, changes)
+
+
+def _update_entry(cfg: Config, m: Model, changes: dict) -> Path:
+    """Merge changes into a model's models.d file (created for discovered models)."""
     if not m.source.startswith("models.d/"):
-        return write_model(cfg, {"label": label, "file": m.file, "hf_repo": repo})
+        return write_model(cfg, {"label": m.label, "file": m.file, **changes})
     path = cfg.dir / m.source
     with open(path) as f:
         entry = yaml.safe_load(f) or {}
-    entry["hf_repo"] = repo
+    entry.update(changes)
     data = coerce(entry, m.source)
     tmp = path.with_suffix(".yaml.tmp")
     with open(tmp, "w") as f:

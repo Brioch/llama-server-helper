@@ -222,3 +222,20 @@ def test_parse_repo_id():
     for s in ("https://huggingface.co/org", "not a repo", "org/m/x"):
         with pytest.raises(C.Error):
             C.parse_repo_id(s)
+
+
+def test_set_review(env):
+    cfg = C.load()
+    assert C.set_review(cfg, "b", {"rating": 4, "comment": "fast"}) == env.models_d / "b.yaml"  # discovered -> new file
+    assert yaml.safe_load((env.models_d / "b.yaml").read_text()) == {"label": "b", "file": "b.gguf", "rating": 4, "comment": "fast"}
+    cfg = C.load()
+    C.set_review(cfg, "b", {"rating": None})  # clears the rating, keeps the comment
+    m = C.load().models["b"]
+    assert m.rating is None and m.comment == "fast"
+    for bad in (0, 6, "x", True):
+        with pytest.raises(C.Error, match="rating must be an integer from 1 to 5"):
+            C.set_review(cfg, "b", {"rating": bad})
+    with pytest.raises(C.Error, match="by hand"):
+        C.set_review(cfg, "a", {"rating": 3})
+    with pytest.raises(C.Error, match="rating"):
+        C.set_review(cfg, "b", {"ctx_size": 3})

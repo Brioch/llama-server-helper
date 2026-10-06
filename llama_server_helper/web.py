@@ -253,6 +253,16 @@ def create_app(config_path=None, runner=None) -> Flask:
             abort(404)
         return jsonify(favorite=C.set_favorite(cfg, label, on))
 
+    @app.post("/api/models/<label>/review")
+    def api_review(label):
+        data = request.get_json(silent=True) or {}
+        cfg = load()
+        if label not in cfg.models:
+            abort(404)
+        C.set_review(cfg, label, {k: data[k] for k in ("rating", "comment") if k in data})
+        m = load().models[label]
+        return jsonify(rating=m.rating, comment=m.comment)
+
     @app.get("/api/find-jobs")
     def api_find_jobs():
         """Latest undismissed search per model, so the page can resume them after a reload."""
@@ -319,6 +329,7 @@ def create_app(config_path=None, runner=None) -> Flask:
             entry = {k: v for k, v in request.form.items() if v != "" and k != "force"}
             try:
                 if editing:
+                    entry = {**{k: editing.raw[k] for k in ("rating", "comment") if k in editing.raw}, **entry}
                     C.write_model(cfg, entry, force=True)
                     if entry.get("label") != editing.label and editing.source.startswith("models.d/"):
                         C.remove_model(cfg, editing.label)
