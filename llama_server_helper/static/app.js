@@ -27,8 +27,9 @@ function applyStatus(data) {
   badge.replaceChildren(...data.instances.flatMap((i, n) => {
     const base = `http://${location.hostname}:${i.port}`;
     const props = {textContent: `${i.label} · ${i.state}`, title: `API: ${base}/v1`};
+    const ui = base + (i.engine === 'koboldcpp' ? '/lcpp/' : '/');  // KoboldCpp serves the llama.cpp UI under /lcpp/
     const item = i.state === 'running'
-      ? el('a', {...props, href: base + '/', target: '_blank', rel: 'noopener', title: `Click to open llama-ui · API: ${base}/v1`})
+      ? el('a', {...props, href: ui, target: '_blank', rel: 'noopener', title: `Click to open llama-ui · API: ${base}/v1`})
       : el('span', props);
     return n ? [', ', item] : [item];
   }));
@@ -46,11 +47,15 @@ function applyStatus(data) {
     card.querySelector('[data-action=reload]').hidden = !(inst && inst.config_changed);
 
     const links = card.querySelector('[data-role=links]');
-    const running = inst && inst.state === 'running' && inst.engine !== 'koboldcpp';  // KoboldCpp only serves the Horde
+    const running = inst && inst.state === 'running';
     links.hidden = !running;
     if (running) {
       const base = `http://${location.hostname}:${inst.port}`;
-      links.querySelector('[data-role=open]').href = base + '/';
+      const kcpp = inst.engine === 'koboldcpp';
+      links.querySelector('[data-role=open]').href = base + (kcpp ? '/lcpp/' : '/');
+      const lite = links.querySelector('[data-role=open-lite]');
+      lite.hidden = !kcpp;
+      lite.href = base + '/';
       links.querySelector('[data-role=base-url]').textContent = base + '/v1';
     }
 

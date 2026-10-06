@@ -313,7 +313,8 @@ def test_web_horde_start(hz, fake):
     assert r.status_code == 200 and "AI Horde maintenance off" in r.get_json()["notes"]
     [inst] = client.get("/api/status").get_json()["instances"]
     assert inst["engine"] == "koboldcpp"
-    assert b'data-horde="1"' in client.get("/").data
+    page = client.get("/").data
+    assert b'data-horde="1"' in page and b'data-role="open-lite"' in page
     assert client.post("/api/stop", json={"label": "a"}).status_code == 200
 
 
