@@ -1,4 +1,5 @@
 import dataclasses
+import os
 
 import pytest
 import yaml
@@ -239,3 +240,18 @@ def test_set_review(env):
         C.set_review(cfg, "a", {"rating": 3})
     with pytest.raises(C.Error, match="rating"):
         C.set_review(cfg, "b", {"ctx_size": 3})
+
+
+def test_env_file(env, monkeypatch):
+    for key in ("LSH_A", "LSH_B", "LSH_C"):
+        monkeypatch.setenv(key, "")  # so monkeypatch removes what load() sets
+        monkeypatch.delenv(key)
+    monkeypatch.setenv("LSH_SET", "from-env")
+    (env.config_dir / ".env").write_text(
+        '# secrets\n\nLSH_A=plain\nexport LSH_B="quoted value"\nLSH_C=\'x=y\'\nLSH_SET=from-file\n')
+    C.load()
+    assert (os.environ["LSH_A"], os.environ["LSH_B"], os.environ["LSH_C"]) == ("plain", "quoted value", "x=y")
+    assert os.environ["LSH_SET"] == "from-env"
+    (env.config_dir / ".env").write_text("not a pair\n")
+    with pytest.raises(C.Error, match=r"\.env:1: expected KEY=value"):
+        C.load()

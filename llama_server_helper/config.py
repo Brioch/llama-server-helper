@@ -264,6 +264,19 @@ def parse_repo_id(s: str) -> str:
 # ---------------------------------------------------------------- settings
 
 @dataclass
+class HordeSettings:
+    """The `horde:` block: serving models on the AI Horde with KoboldCpp. The API key is not here: see horde.api_key()."""
+    worker_name: str = ""
+    koboldcpp: str = "koboldcpp"       # binary, looked up in PATH or absolute
+    koboldcpp_args: list = field(default_factory=lambda: ["--usecuda"])
+    max_length: int = 512              # --hordegenlen: max tokens generated per job
+    max_context_length: int = 0        # --hordemaxctx: 0 is the model's context
+    url: str = "https://aihorde.net"
+    stop_grace: int = 10               # seconds in maintenance before stopping, so the current job can finish
+    models: dict = field(default_factory=dict)  # label -> Horde model name, overriding the reference lookup
+
+
+@dataclass
 class Settings:
     models_dir: Path
     runner: str = "native"
@@ -278,6 +291,7 @@ class Settings:
         "docker": ["--gpus", "all"],
     })
     llama_server: str = "llama-server"
+    horde: HordeSettings = field(default_factory=HordeSettings)
 
 
 @dataclass
@@ -334,6 +348,8 @@ def _load_settings(raw: dict, path: Path) -> Settings:
     if not models_dir.is_absolute():
         models_dir = path.parent / models_dir
     values["models_dir"] = models_dir.resolve()
+    if "horde" in values:
+        values["horde"] = _load_horde(values["horde"] or {}, path)
     s = Settings(**values)
     if s.runner not in RUNNERS:
         raise Error(f"{path}: unknown runner '{s.runner}'; expected one of {', '.join(RUNNERS)}")
@@ -348,6 +364,36 @@ def _load_settings(raw: dict, path: Path) -> Settings:
     if not isinstance(s.gpu_args, dict) or not all(isinstance(v, list) for v in s.gpu_args.values()):
         raise Error(f"{path}: gpu_args must be a mapping of runner -> list of flags")
     return s
+
+
+def _load_horde(raw, path: Path) -> HordeSettings:
+    if not isinstance(raw, dict):
+        raise Error(f"{path}: horde must be a mapping")
+    known = {f.name for f in dataclasses.fields(HordeSettings)}
+    for key in raw:
+        if key not in known:
+            hint = difflib.get_close_matches(str(key), known, n=1)
+            suffix = f" (did you mean {hint[0]}?)" if hint else ""
+            raise Error(f"{path}: unknown horde setting '{key}'{suffix}")
+    h = HordeSettings(**raw)
+    for key in ("max_length", "max_context_length", "stop_grace"):
+        value = getattr(h, key)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise Error(f"{path}: horde.{key} must be a non-negative int, got {value!r}")
+    if isinstance(h.koboldcpp_args, str):
+        h.koboldcpp_args = shlex.split(h.koboldcpp_args)
+    if not isinstance(h.koboldcpp_args, list):
+        raise Error(f"{path}: horde.koboldcpp_args must be a list of flags or one string")
+    h.koboldcpp_args = [str(a) for a in h.koboldcpp_args]
+    for a in h.koboldcpp_args:
+        if re.match(r"-\S*\s+-", a):  # KoboldCpp would take it as the model path
+            raise Error(f"{path}: horde.koboldcpp_args item {a!r} holds several flags; "
+                        f"write one flag or value per item, or the whole thing as one string")
+    h.koboldcpp = os.path.expanduser(str(h.koboldcpp))
+    if not isinstance(h.models, dict) or not all(isinstance(v, str) for v in h.models.values()):
+        raise Error(f"{path}: horde.models must be a mapping of label -> Horde model name")
+    h.worker_name, h.url = str(h.worker_name or ""), str(h.url).rstrip("/")
+    return h
 
 
 def _label_from_file(name: str) -> str:
@@ -369,10 +415,28 @@ def discover(models_dir: Path) -> list[str]:
     return out
 
 
+def load_env(path: Path) -> None:
+    """KEY=value lines from a .env file into os.environ. Variables already set win."""
+    if not path.is_file():
+        return
+    for n, line in enumerate(path.read_text().splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.removeprefix("export ").partition("=")
+        key, value = key.strip(), value.strip()
+        if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            raise Error(f"{path}:{n}: expected KEY=value")
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+
 def load(path: str | os.PathLike | None = None) -> Config:
     cpath = config_path(path)
     if not cpath.is_file():
         raise Error(f"no config at {cpath}; run: llama-helper init --models-dir ~/models")
+    load_env(cpath.parent / ".env")
     with open(cpath) as f:
         raw = yaml.safe_load(f) or {}
     if not isinstance(raw, dict):
@@ -592,6 +656,16 @@ gpu_args:
   podman: ["--device", "nvidia.com/gpu=all"]
   docker: ["--gpus", "all"]
 llama_server: llama-server           # native binary, looked up in PATH or absolute
+
+# Serve models on the AI Horde with KoboldCpp (`llama-helper horde start <label>`). The API key
+# goes in AI_HORDE_API_KEY, in the environment or in a .env file next to this one, never here.
+# horde:
+#   worker_name: my-worker
+#   koboldcpp: ~/bin/koboldcpp-linux-x64
+#   koboldcpp_args: ["--usecuda"]
+#   max_length: 512                  # max tokens per job
+#   max_context_length: 0            # 0: the model's context
+#   models: {{}}                       # label -> Horde model name, when the reference lookup fails
 
 # Every model inherits these. Any key from `llama-helper add --help` works here.
 model_defaults:

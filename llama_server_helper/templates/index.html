@@ -71,7 +71,8 @@
       </div>
       <div class="actions">
         {% if info.adapter %}<a class="btn btn-ghost" href="{{ url_for('add', lora=m.file) }}">Use with a base model</a>
-        {% else %}<button class="btn btn-start" data-action="start" {% if st %}disabled{% endif %}>Start</button>{% endif %}
+        {% else %}<button class="btn btn-start" data-action="start" {% if st %}disabled{% endif %}>Start</button>
+        {% if cfg.settings.horde.worker_name %}<button class="btn btn-ghost" data-action="start" data-horde="1" {% if st %}disabled{% endif %} title="Serve this model on the AI Horde with KoboldCpp">Horde</button>{% endif %}{% endif %}
         <button class="btn btn-start" data-action="reload" hidden title="The config changed since this model started: restart it with the new one">Reload</button>
         <button class="btn btn-stop" data-action="stop" {% if not st %}hidden{% endif %}>Stop</button>
         <button class="btn btn-ghost" data-action="logs">Logs</button>

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 FAKE = Path(__file__).parent / "fake_llama_server.py"
+FAKE_KCPP = Path(__file__).parent / "fake_koboldcpp.py"
 sys.path.insert(0, str(Path(__file__).parent))
 GGUFS = ["a.gguf", "b.gguf", "mmproj-a.gguf", "big-00001-of-00002.gguf", "big-00002-of-00002.gguf"]
 
@@ -35,6 +36,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.delenv("FAKE_LLAMA_DELAY", raising=False)
+    monkeypatch.delenv("FAKE_KCPP_DELAY", raising=False)
     models_dir = tmp_path / "models"
     models_dir.mkdir()
     for name in GGUFS:
@@ -44,6 +46,9 @@ def env(tmp_path, monkeypatch):
     fake = bin_dir / "llama-server"
     shutil.copy(FAKE, fake)
     fake.chmod(0o755)
+    kcpp = bin_dir / "koboldcpp"
+    shutil.copy(FAKE_KCPP, kcpp)
+    kcpp.chmod(0o755)
     port = free_port()
     config_dir = tmp_path / "config" / "llama-server-helper"
     config_dir.mkdir(parents=True)
@@ -62,6 +67,6 @@ def env(tmp_path, monkeypatch):
         """))
     return SimpleNamespace(
         tmp=tmp_path, config_dir=config_dir, config_path=config_path, models_dir=models_dir,
-        models_d=config_dir / "models.d", port=port, fake=fake,
+        models_d=config_dir / "models.d", port=port, fake=fake, kcpp=kcpp,
         state_dir=tmp_path / "state" / "llama-server-helper",
     )

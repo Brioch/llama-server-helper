@@ -14,6 +14,16 @@ gpu_args:
   docker: ["--gpus", "all"]
 llama_server: llama-server           # native binary, looked up in PATH or an absolute path
 
+# Serve models on the AI Horde with KoboldCpp (`llama-helper horde start <label>`). The API key
+# goes in AI_HORDE_API_KEY, in the environment or in a .env file next to this one, never here.
+horde:
+  worker_name: my-worker
+  koboldcpp: ~/bin/koboldcpp-linux-x64
+  koboldcpp_args: ["--usecuda"]
+  max_length: 512                    # max tokens per job
+  max_context_length: 0              # 0: the model's context
+  models: {}                         # label -> Horde model name, when the reference lookup fails
+
 # Inherited by every model, including .gguf files discovered without an entry.
 model_defaults:
   jinja: true

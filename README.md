@@ -48,6 +48,10 @@ model_defaults:                # inherited by every model
 models: []                     # optional inline entries
 ```
 
+Secrets go in a `.env` file next to `config.yaml` (`chmod 600` it): `KEY=value` lines, optionally
+quoted or prefixed with `export`, loaded with the config. Variables already set in the environment
+take precedence. Useful for `AI_HORDE_API_KEY` and `HF_TOKEN`.
+
 The tool never rewrites `config.yaml`. It writes `models.d/<label>.yaml` (one per model) and
 `model_defaults.yaml` (overrides for the `model_defaults` block, edited from the UI or with
 `llama-helper defaults set`), both next to it.
@@ -125,6 +129,8 @@ llama-helper [--config PATH] [--runner native|docker|podman] COMMAND
   defaults show | set [--<field> V ...] [--unset FIELD]
   migrate [--write] [--all]
   config  path | show
+  horde   start LABEL [--no-wait] [--replace | --alongside]   serve a model on the AI Horde with KoboldCpp
+  horde   name LABEL                            the model's AI Horde name and size
   web     [--host H] [--port N]
 ```
 
@@ -141,6 +147,46 @@ UI) with its last log lines until it is started again or cleared with `status --
 `pull` downloads with `huggingface_hub` (resume and `HF_TOKEN` supported) into `models_dir` and
 registers the file. Naming any shard of a sharded model (`...-00001-of-00003.gguf`) downloads all
 shards and registers the first.
+
+## AI Horde
+
+`llama-helper horde start LABEL` (or the Horde button on a card) serves a model on the
+[AI Horde](https://aihorde.net) with [KoboldCpp](https://github.com/LostRuins/koboldcpp)'s built-in
+Horde worker, instead of llama-server. KoboldCpp is used because the Horde only trusts a short
+list of workers; others get a third of the kudos and are skipped by most requests. Plain `start` keeps
+using llama-server; the same model entry serves both.
+
+```yaml
+horde:
+  worker_name: my-worker              # required
+  koboldcpp: ~/bin/koboldcpp-linux-x64  # the native binary (default: koboldcpp in PATH)
+  koboldcpp_args: ["--usecuda"]       # extra KoboldCpp flags, one per item, or one string: "--usecuda --foo 1"
+  max_length: 512                     # --hordegenlen: max tokens per job
+  max_context_length: 0               # --hordemaxctx: 0 is the model's context
+  stop_grace: 10                      # seconds in maintenance before stopping
+  models: {}                          # label -> Horde model name, when the lookup below fails
+```
+
+The API key is read from `AI_HORDE_API_KEY`, in the environment or in `.env` (see Config). It is
+handed to KoboldCpp in `$XDG_STATE_HOME/llama-server-helper/horde-key.kcpps` (mode 600, removed on
+stop), so it never shows in the command line, `ps`, state files or the web UI.
+
+The model is advertised under its name in the
+[Horde text model reference](https://github.com/Haidra-Org/AI-Horde-text-model-reference), so the
+Horde knows its size. The name is looked up from the model's `hf_repo` (without `-GGUF`) and, when
+that repo is a quantization, the repo it quantizes; fine-tunes and merges are never reported under
+their base model's name. The match is passed as `--hordemodelname koboldcpp/<model_name>`. A model
+that isn't in the reference is refused: add it to the reference, or name it with `horde.models`.
+`llama-helper horde name LABEL` shows what would be used. The reference is cached in `horde-models.json` and refreshed daily.
+
+Model settings are translated to KoboldCpp flags: `ctx_size`, `n_gpu_layers`, `fit: on`,
+`batch_size`, `threads`, `main_gpu`, `tensor_split`, `cache_type_k` (as `--quantkv`), `no_mmap`,
+`mlock`, `jinja`, `mmproj` and `lora`. The others (samplers, which Horde jobs bring themselves,
+`parallel`, `extra_args`…) are listed as ignored when it starts.
+
+KoboldCpp runs as a normal instance on the model's port: `status`, `logs`, `stop` and the card's
+Stop button work as usual. Starting takes the worker out of maintenance; stopping puts it back,
+waits `stop_grace` seconds for the current job, then stops KoboldCpp, like the scripts it replaces.
 
 ## Runners
 

@@ -198,6 +198,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--unset", action="append", metavar="FIELD", help="drop an override (repeatable)")
     _model_options(s, meta=False)
 
+    s = sub.add_parser("horde", help="serve a model on the AI Horde with KoboldCpp, or show its Horde name")
+    s.add_argument("what", choices=["start", "name"])
+    s.add_argument("label")
+    s.add_argument("--no-wait", action="store_true", help="return right after spawning")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--replace", action="store_true", help="stop any running model first")
+    g.add_argument("--alongside", action="store_true", help="start next to a running model (on another port)")
+
     s = sub.add_parser("config", help="show config path or resolved config")
     s.add_argument("what", choices=["path", "show"])
 
@@ -253,9 +261,9 @@ def cmd_start(cfg: C.Config, args) -> int:
     while True:
         try:
             if args.foreground:
-                _, _, _, cmd, _ = P.prepare(cfg, args.label, args.runner, args.port, others)
+                _, _, _, cmd, _, _ = P.prepare(cfg, args.label, args.runner, args.port, others)
             else:
-                inst = P.start(cfg, args.label, args.runner, args.port, others)
+                inst = P.start(cfg, args.label, args.runner, args.port, others, horde=getattr(args, "horde", False))
             break
         except P.NeedsConfirm as e:
             others = _ask_others(e)
@@ -265,10 +273,13 @@ def cmd_start(cfg: C.Config, args) -> int:
     if args.foreground:
         print("🚀 " + shlex.join(cmd), flush=True)
         return subprocess.call(cmd)
-    print(f"started '{inst.label}' (pid {inst.pid}) on port {inst.port}; log: {inst.log}")
+    what = "on the AI Horde with KoboldCpp " if inst.engine == "koboldcpp" else ""
+    print(f"started '{inst.label}' {what}(pid {inst.pid}) on port {inst.port}; log: {inst.log}")
+    for note in inst.notes:
+        print(f"  {note}")
     if args.no_wait:
         return 0
-    print("waiting for /health ", end="", flush=True)
+    print(f"waiting for {P.HEALTH_PATHS[inst.engine]} ", end="", flush=True)
     try:
         P.wait_ready(inst, tick=lambda: print(".", end="", flush=True))
     except KeyboardInterrupt:
@@ -276,6 +287,21 @@ def cmd_start(cfg: C.Config, args) -> int:
         return 130
     print(" ok")
     return 0
+
+
+def cmd_horde(cfg: C.Config, args) -> int:
+    from . import horde as H
+    if args.what == "name":
+        name, entry = H.resolve(cfg, args.label)
+        print(name)
+        if entry:
+            params = f"{entry['parameters'] / 1e9:g}B" if entry.get("parameters") else "?"
+            print(f"  {entry.get('display_name') or entry['name']}: {params} parameters, baseline {entry.get('baseline') or '?'}")
+        else:
+            print("  (set by horde.models; not in the reference)")
+        return 0
+    args.horde, args.port, args.foreground = True, None, False
+    return cmd_start(cfg, args)
 
 
 def cmd_status(cfg: C.Config, args) -> int:
@@ -294,11 +320,11 @@ def cmd_status(cfg: C.Config, args) -> int:
     if not live:
         print("nothing running")
         return 0
-    rows = [["LABEL", "STATE", "RUNNER", "PORT", "PID", "UPTIME", "LOG"]]
+    rows = [["LABEL", "STATE", "ENGINE", "RUNNER", "PORT", "PID", "UPTIME", "LOG"]]
     for st in live:
         i = st.instance
         up = datetime.now().astimezone() - datetime.fromisoformat(i.started_at)
-        rows.append([i.label, st.state, i.runner + (f" ({i.container})" if i.container else ""),
+        rows.append([i.label, st.state, i.engine, i.runner + (f" ({i.container})" if i.container else ""),
                      str(i.port), str(i.pid), str(up).split(".")[0], i.log])
     print(_table(rows))
     return 0
@@ -396,7 +422,7 @@ def main(argv=None) -> int:
             return 0
         return {"list": cmd_list, "start": cmd_start, "status": cmd_status, "logs": cmd_logs,
                 "add": cmd_add, "pull": cmd_pull, "config": cmd_config, "defaults": cmd_defaults,
-                "refresh": cmd_refresh, "find-repo": cmd_find_repo}[args.cmd](cfg, args)
+                "refresh": cmd_refresh, "find-repo": cmd_find_repo, "horde": cmd_horde}[args.cmd](cfg, args)
     except C.Error as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

@@ -39,15 +39,14 @@ function applyStatus(data) {
     const inst = byLabel[label];
     const state = card.querySelector('[data-role=state]');
     state.hidden = !inst;
-    state.textContent = inst ? inst.state : '';
+    state.textContent = inst ? (inst.engine === 'koboldcpp' ? `horde · ${inst.state}` : inst.state) : '';
     card.classList.toggle('active', !!inst);
-    const start = card.querySelector('[data-action=start]');
-    if (start) start.disabled = !!inst;  // LoRA adapter cards have no Start
+    card.querySelectorAll('[data-action=start]').forEach(b => { b.disabled = !!inst; });  // LoRA adapter cards have no Start
     card.querySelector('[data-action=stop]').hidden = !inst;
     card.querySelector('[data-action=reload]').hidden = !(inst && inst.config_changed);
 
     const links = card.querySelector('[data-role=links]');
-    const running = inst && inst.state === 'running';
+    const running = inst && inst.state === 'running' && inst.engine !== 'koboldcpp';  // KoboldCpp only serves the Horde
     links.hidden = !running;
     if (running) {
       const base = `http://${location.hostname}:${inst.port}`;
@@ -196,11 +195,12 @@ async function resumeFinds() {
   } catch (e) { /* older server or offline: nothing to resume */ }
 }
 
-function showConfirm(card, message, confirm) {
+function showConfirm(card, message, confirm, horde) {
   const panel = card.querySelector('[data-role=confirm]');
   const button = (text, action, cls) => {
     const b = el('button', {className: `btn ${cls}`, type: 'button', textContent: text});
     b.dataset.action = action;
+    if (horde) b.dataset.horde = '1';
     return b;
   };
   const buttons = [button(`Stop ${confirm.running.join(', ')} and start`, 'start-replace', 'btn-stop')];
@@ -220,12 +220,14 @@ document.addEventListener('click', async e => {
   try {
     if (action === 'start' || action === 'start-replace' || action === 'start-alongside') {
       const others = {start: 'ask', 'start-replace': 'replace', 'start-alongside': 'alongside'}[action];
+      const horde = !!btn.dataset.horde;
       btn.disabled = true;
       try {
-        await api('/api/start', {label, others});
+        const d = await api('/api/start', {label, others, horde});
+        if (d.notes && d.notes.length) showMsg(d.notes.join(' · '));
       } catch (err) {
         if (err.data && err.data.confirm) {
-          showConfirm(card, err.message, err.data.confirm);
+          showConfirm(card, err.message, err.data.confirm, horde);
           btn.disabled = false;
           return;
         }

@@ -1,0 +1,241 @@
+import json
+import os
+import signal
+import stat
+import time
+
+import pytest
+
+from fake_horde import FakeHorde
+from llama_server_helper import cli
+from llama_server_helper import config as C
+from llama_server_helper import horde as H
+from llama_server_helper import meta
+from llama_server_helper import process as P
+from llama_server_helper import runner as R
+
+
+def entry(repo, params=7_000_000_000):
+    name = repo.split("/")[-1]
+    return {"name": repo, "model_name": name, "parameters": params, "baseline": "llama", "display_name": name}
+
+
+REFERENCE = {
+    "org/Model-A": entry("org/Model-A"),
+    "aphrodite/org/Model-A": entry("org/Model-A"),
+    "koboldcpp/Model-A": entry("org/Model-A"),
+    "other/Big-Model-70B": entry("other/Big-Model-70B", 70_000_000_000),
+    "koboldcpp/Big-Model-70B": entry("other/Big-Model-70B", 70_000_000_000),
+}
+
+
+def wait(pred, timeout=10):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if pred():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@pytest.fixture
+def fake():
+    f = FakeHorde()
+    yield f
+    f.close()
+
+
+@pytest.fixture
+def hz(env, fake, monkeypatch):
+    """env with a horde: block using the fake KoboldCpp and the fake Horde, a seeded reference and an API key."""
+    with open(env.config_path, "a") as f:
+        f.write(f"    hf_repo: someone/Model-A-GGUF\nhorde:\n  worker_name: w\n  koboldcpp: {env.kcpp}\n"
+                f"  koboldcpp_args: []\n  url: {fake.url}\n  stop_grace: 0\n")
+    env.state_dir.mkdir(parents=True, exist_ok=True)
+    (env.state_dir / "horde-models.json").write_text(json.dumps(REFERENCE))
+    monkeypatch.setenv(H.KEY_ENV, "secret-key")
+    yield env
+    for inst in P.list_instances():
+        try:
+            os.killpg(inst.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def set_horde(env, text):
+    env.config_path.write_text(env.config_path.read_text().replace("  worker_name: w\n", text))
+
+
+# ---------------------------------------------------------------- name resolution
+
+def test_resolve_from_hf_repo_without_gguf_suffix(hz):
+    name, e = H.resolve(C.load(), "a")
+    assert name == "koboldcpp/Model-A" and e["parameters"] == 7_000_000_000
+
+
+def lineage(monkeypatch, steps):
+    real = meta.model_infos
+    monkeypatch.setattr(meta, "model_infos", lambda cfg, ms: {
+        m.label: {**real(cfg, ms)[m.label], "lineage": [{"repo": r, "relation": rel} for r, rel in steps],
+                  "base_model": steps[-1][0]} for m in ms})
+
+
+def test_resolve_through_quantization_only(hz, monkeypatch):
+    hz.config_path.write_text(hz.config_path.read_text().replace("someone/Model-A-GGUF", "quanter/Whatever-GGUF"))
+    lineage(monkeypatch, [("Other/big-model-70b", "quantized"), ("base/Base-70B", "finetune")])
+    assert H.resolve(C.load(), "a")[0] == "koboldcpp/Big-Model-70B"
+    # a fine-tune of a known model is another model: never reported under its base's name
+    lineage(monkeypatch, [("tuner/RP-Tune-70B", "quantized"), ("other/Big-Model-70B", "finetune")])
+    with pytest.raises(C.Error, match=r"tried quanter/Whatever, tuner/RP-Tune-70B, Whatever, RP-Tune-70B\)"):
+        H.resolve(C.load(), "a")
+
+
+def test_resolve_override(hz):
+    set_horde(hz, "  worker_name: w\n  models: {b: koboldcpp/Custom}\n")
+    assert H.resolve(C.load(), "b") == ("koboldcpp/Custom", None)
+
+
+def test_resolve_unknown_suggests(hz):
+    hz.config_path.write_text(hz.config_path.read_text().replace("someone/Model-A-GGUF", "someone/Model-B-GGUF"))
+    with pytest.raises(C.Error, match=r"not in the AI Horde text model reference.*Similar names in the reference: org/Model-A"):
+        H.resolve(C.load(), "a")
+    with pytest.raises(C.Error, match="'b' has no hf_repo"):
+        H.resolve(C.load(), "b")
+
+
+def test_reference_refresh_and_offline(hz, monkeypatch):
+    path = hz.state_dir / "horde-models.json"
+    old = time.time() - H.REFERENCE_TTL - 10
+    os.utime(path, (old, old))
+    monkeypatch.setattr(H, "_get_json", lambda *a, **kw: {"x/Y": entry("x/Y")})
+    assert list(H.reference()) == ["x/Y"]
+    os.utime(path, (old, old))
+
+    def offline(*a, **kw):
+        raise OSError("offline")
+
+    monkeypatch.setattr(H, "_get_json", offline)
+    assert list(H.reference()) == ["x/Y"]  # stale cache still serves
+    path.unlink()
+    with pytest.raises(C.Error, match="cannot download"):
+        H.reference()
+
+
+# ---------------------------------------------------------------- command
+
+def test_koboldcpp_command(hz):
+    hz.models_d.mkdir()
+    (hz.models_d / "c.yaml").write_text(
+        "file: b.gguf\nctx_size: 8192\nn_gpu_layers: 99\ntensor_split: '7,3'\ncache_type_k: q8_0\ncache_type_v: q8_0\n"
+        "flash_attn: 'on'\nmlock: true\nno_mmap: false\njinja: true\nmmproj: mmproj-a.gguf\ntemperature: 0.7\n"
+        "parallel: 2\nextra_args: ['--foo']\n")
+    set_horde(hz, "  worker_name: w\n  max_length: 256\n")
+    hz.config_path.write_text(hz.config_path.read_text().replace("koboldcpp_args: []", "koboldcpp_args: ['--usecuda']"))
+    cfg = C.load()
+    argv, ignored = R.koboldcpp_command(cfg, cfg.get("c"), 9000, "koboldcpp/X", "/k.kcpps")
+    assert argv[0] == str(hz.kcpp)
+    joined = " ".join(argv)
+    for part in ["--model " + str(hz.models_dir / "b.gguf"), "--port 9000", "--skiplauncher",
+                 "--hordemodelname koboldcpp/X", "--hordeworkername w", "--hordegenlen 256", "--hordemaxctx 0",
+                 "--config /k.kcpps", "--contextsize 8192", "--gpulayers 99", "--tensor_split 7 3", "--quantkv q8_0",
+                 "--usemlock", "--jinja", "--mmproj " + str(hz.models_dir / "mmproj-a.gguf")]:
+        assert part in joined
+    assert "--nommap" not in argv and "--host" not in argv and argv[-1] == "--usecuda"
+    assert ignored == ["temperature=0.7", "parallel=2", "extra_args (llama-server flags)"]
+
+
+# ---------------------------------------------------------------- lifecycle
+
+def test_horde_start_stop(hz, fake, monkeypatch):
+    monkeypatch.setenv("FAKE_KCPP_DELAY", "0.5")
+    cfg = C.load()
+    inst = P.start(cfg, "a", horde=True)
+    assert inst.engine == "koboldcpp" and inst.runner == "native" and inst.container is None
+    assert "AI Horde maintenance off" in inst.notes
+    assert fake.maintenance == [False]
+    assert "secret-key" not in json.dumps(inst.command)
+    assert "secret-key" not in (hz.state_dir / "instances" / "a.json").read_text()
+    key = H.key_file()
+    assert stat.S_IMODE(key.stat().st_mode) == 0o600 and json.loads(key.read_text()) == {"hordekey": "secret-key"}
+    [st] = P.status()
+    assert st.state == "starting"
+    P.wait_ready(inst, timeout=10)
+    assert P.status()[0].state == "running"
+    log = P.tail_log("a")
+    assert "# AI Horde maintenance off" in log and '{"config_keys": ["hordekey"]}' in log
+    assert not P.config_changed(cfg, inst)
+    with pytest.raises(C.Error, match="horde start a"):
+        P.restart(cfg, "a")
+    assert P.stop(cfg, "a") == "a"
+    assert fake.maintenance == [False, True]
+    assert not key.exists()
+    assert P.status() == []
+    assert P.tail_log("a").endswith("# AI Horde maintenance on\n")
+
+
+def test_horde_start_errors(hz, monkeypatch):
+    cfg = C.load()
+    hz.config_path.write_text(hz.config_path.read_text().replace("someone/Model-A-GGUF", "someone/Unknown-GGUF"))
+    with pytest.raises(C.Error, match="not in the AI Horde text model reference"):
+        P.start(C.load(), "a", horde=True)
+    cfg.settings.horde.koboldcpp = str(hz.tmp / "missing")
+    with pytest.raises(C.Error, match="KoboldCpp binary"):
+        P.start(cfg, "a", horde=True)
+    monkeypatch.delenv(H.KEY_ENV)
+    with pytest.raises(C.Error, match="no AI Horde API key"):
+        P.start(cfg, "a", horde=True)
+    cfg.settings.horde.worker_name = ""
+    with pytest.raises(C.Error, match="worker_name"):
+        P.start(cfg, "a", horde=True)
+    assert P.status() == [] and not H.key_file().exists()
+
+
+def test_horde_replaces_llama_server(hz, fake):
+    set_horde(hz, "  worker_name: w\n  models: {b: koboldcpp/Custom}\n")
+    cfg = C.load()
+    P.wait_ready(P.start(cfg, "a"), timeout=10)
+    with pytest.raises(P.NeedsConfirm):
+        P.start(cfg, "b", horde=True)
+    inst = P.start(cfg, "b", horde=True, others="replace")
+    assert [st.instance.label for st in P.status()] == ["b"]
+    assert "--hordemodelname koboldcpp/Custom" in " ".join(inst.command)
+
+
+# ---------------------------------------------------------------- CLI, web, config
+
+def test_cli_horde(hz, fake, capsys):
+    assert cli.main(["horde", "name", "a"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("koboldcpp/Model-A\n") and "7B parameters" in out
+    assert cli.main(["horde", "start", "a"]) == 0
+    out = capsys.readouterr().out
+    assert "started 'a' on the AI Horde with KoboldCpp" in out and "waiting for /api/v1/model" in out
+    assert cli.main(["status"]) == 0
+    assert "koboldcpp" in capsys.readouterr().out
+    assert cli.main(["stop", "a"]) == 0
+
+
+def test_web_horde_start(hz, fake):
+    from llama_server_helper.web import create_app
+    client = create_app().test_client()
+    r = client.post("/api/start", json={"label": "a", "horde": True})
+    assert r.status_code == 200 and "AI Horde maintenance off" in r.get_json()["notes"]
+    [inst] = client.get("/api/status").get_json()["instances"]
+    assert inst["engine"] == "koboldcpp"
+    assert b'data-horde="1"' in client.get("/").data
+    assert client.post("/api/stop", json={"label": "a"}).status_code == 200
+
+
+def test_config_rejects_bad_horde(hz):
+    text = hz.config_path.read_text()
+    hz.config_path.write_text(text + "  workername: x\n")
+    with pytest.raises(C.Error, match="unknown horde setting 'workername' \\(did you mean worker_name\\?\\)"):
+        C.load()
+    hz.config_path.write_text(text.replace("koboldcpp_args: []", "koboldcpp_args: {usecuda: 1}"))
+    with pytest.raises(C.Error, match="koboldcpp_args must be a list"):
+        C.load()
+    hz.config_path.write_text(text.replace("koboldcpp_args: []", "koboldcpp_args: ['--usecuda --contextsize 16384']"))
+    with pytest.raises(C.Error, match="holds several flags"):
+        C.load()
+    hz.config_path.write_text(text.replace("koboldcpp_args: []", "koboldcpp_args: --usecuda --chatcompletionsadapter 'a b.json'"))
+    assert C.load().settings.horde.koboldcpp_args == ["--usecuda", "--chatcompletionsadapter", "a b.json"]

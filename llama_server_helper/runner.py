@@ -3,7 +3,7 @@
 import shutil
 import subprocess
 
-from .config import Config, Error, Model, Settings, model_args
+from .config import FIELDS, Config, Error, Model, Settings, model_args
 
 
 def container_name(settings: Settings, label: str) -> str:
@@ -49,6 +49,55 @@ def command(cfg: Config, model: Model, runner: str | None = None, port: int | No
         "--alias", model.label,
         *model_args(model, container_path),
     ]
+
+
+# Model field -> KoboldCpp flag, for fields whose value passes through as is.
+KOBOLDCPP_FLAGS = {"ctx_size": "--contextsize", "n_gpu_layers": "--gpulayers", "batch_size": "--batchsize",
+                   "threads": "--threads", "main_gpu": "--maingpu", "cache_type_k": "--quantkv"}
+KOBOLDCPP_SWITCHES = {"no_mmap": "--nommap", "mlock": "--usemlock", "jinja": "--jinja"}
+
+
+def koboldcpp_command(cfg: Config, model: Model, port: int, horde_name: str, key_file: str) -> tuple[list[str], list[str]]:
+    """(KoboldCpp argv serving the model on the AI Horde, model settings it has no equivalent for).
+
+    The API key stays in key_file, a .kcpps config: flags on the command line override it, the key does not show.
+    """
+    s, h = cfg.settings, cfg.settings.horde
+    binary = _which(h.koboldcpp, "KoboldCpp binary (horde.koboldcpp)")
+
+    def host_path(rel: str) -> str:
+        return str(s.models_dir / rel)
+
+    args = [binary, "--model", host_path(model.file), "--port", str(port), "--skiplauncher",
+            "--hordemodelname", horde_name, "--hordeworkername", h.worker_name,
+            "--hordegenlen", str(h.max_length), "--hordemaxctx", str(h.max_context_length), "--config", key_file]
+    if s.host and s.host != "0.0.0.0":
+        args += ["--host", s.host]
+    ignored = []
+    for name in FIELDS:
+        v = getattr(model, name)
+        if v is None:
+            continue
+        if name in KOBOLDCPP_FLAGS:
+            args += [KOBOLDCPP_FLAGS[name], str(v)]
+        elif name in KOBOLDCPP_SWITCHES:
+            if v:
+                args.append(KOBOLDCPP_SWITCHES[name])
+        elif name == "tensor_split":
+            args += ["--tensor_split", *str(v).replace(",", " ").split()]
+        elif name in ("mmproj", "lora"):
+            args += [f"--{name}", host_path(v)]
+        elif name == "fit" and v == "on":
+            args.append("--autofit")
+        elif name == "flash_attn" and v != "off":
+            continue  # KoboldCpp uses flash attention by default
+        elif name == "cache_type_v" and v == model.cache_type_k:
+            continue  # --quantkv sets both
+        elif name != "fit" or v != "auto":
+            ignored.append(f"{name}={v}")
+    if model.extra_args:
+        ignored.append("extra_args (llama-server flags)")
+    return args + h.koboldcpp_args, ignored
 
 
 def _run(args: list[str]) -> subprocess.CompletedProcess:

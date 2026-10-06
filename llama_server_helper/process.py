@@ -10,7 +10,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -28,6 +28,7 @@ class NeedsConfirm(Error):
 
 
 OTHERS = ("ask", "replace", "alongside")
+HEALTH_PATHS = {"llama-server": "/health", "koboldcpp": "/api/v1/model"}  # KoboldCpp has no /health
 
 
 @dataclass
@@ -43,6 +44,8 @@ class Instance:
     log: str
     started_at: str
     command: list[str]
+    engine: str = "llama-server"  # or "koboldcpp", serving the AI Horde
+    notes: list[str] = field(default_factory=list)  # shown once after starting
 
 
 @dataclass
@@ -157,10 +160,10 @@ def _alive(inst: Instance) -> bool:
     return False
 
 
-def health(host: str, port: int) -> str:
+def health(host: str, port: int, path: str = "/health") -> str:
     h = "127.0.0.1" if host in ("", "0.0.0.0") else host
     try:
-        with urllib.request.urlopen(f"http://{h}:{port}/health", timeout=1) as r:
+        with urllib.request.urlopen(f"http://{h}:{port}{path}", timeout=1) as r:
             return "ok" if r.status == 200 else "down"
     except urllib.error.HTTPError as e:
         return "loading" if e.code == 503 else "down"
@@ -175,7 +178,7 @@ def status() -> list[Status]:
         if not _alive(inst):
             _mark_exited(inst)
             continue
-        h = health(inst.host, inst.port)
+        h = health(inst.host, inst.port, HEALTH_PATHS[inst.engine])
         out.append(Status(inst, "running" if h == "ok" else "starting", h))
     return out + list_exited()
 
@@ -263,11 +266,14 @@ def _check_files(cfg: Config, model) -> None:
         raise Error(f"LoRA file '{model.lora}' not found in {cfg.settings.models_dir}")
 
 
-def prepare(cfg: Config, label: str, runner: str | None = None, port: int | None = None, others: str = "ask"):
-    """Validate and build the command. Returns (model, runner, port, cmd, container).
+def prepare(cfg: Config, label: str, runner: str | None = None, port: int | None = None, others: str = "ask",
+            horde: bool = False):
+    """Validate and build the command. Returns (model, runner, port, cmd, container, ignored).
 
     others: what to do when another model is running. 'ask' raises NeedsConfirm, 'replace' stops it
     first, 'alongside' starts next to it (refused when they would share a port).
+    horde: serve the model on the AI Horde with KoboldCpp instead of llama-server; ignored lists the
+    model settings KoboldCpp has no equivalent for.
     """
     if others not in OTHERS:
         raise Error(f"others must be one of {', '.join(OTHERS)}")
@@ -286,7 +292,16 @@ def prepare(cfg: Config, label: str, runner: str | None = None, port: int | None
         clash = next((i for i in others_live if i.port == port), None)
         if clash:
             raise Error(f"'{clash.label}' is running on port {port}; replace it or use another port")
-    cmd = R.command(cfg, model, runner, port)  # validate before stopping anything
+    ignored = []
+    if horde:  # validate before stopping anything
+        from . import horde as H
+        if not cfg.settings.horde.worker_name:
+            raise Error(f"set horde: worker_name: in {cfg.path}")
+        H.api_key(cfg)
+        runner = "native"
+        cmd, ignored = R.koboldcpp_command(cfg, model, port, H.resolve(cfg, label)[0], str(H.key_file()))
+    else:
+        cmd = R.command(cfg, model, runner, port)
     if others == "replace":
         for inst in others_live:
             stop(cfg, inst.label)
@@ -299,21 +314,29 @@ def prepare(cfg: Config, label: str, runner: str | None = None, port: int | None
             R.rm_container(cmd[0], container)
     _check_port_free(cfg.settings.host, port)
     _exited_path(label).unlink(missing_ok=True)
-    return model, runner, port, cmd, container
+    return model, runner, port, cmd, container, ignored
 
 
 def start(cfg: Config, label: str, runner: str | None = None, port: int | None = None,
-          others: str = "ask") -> Instance:
-    model, runner, port, cmd, container = prepare(cfg, label, runner, port, others)
+          others: str = "ask", horde: bool = False) -> Instance:
+    model, runner, port, cmd, container, ignored = prepare(cfg, label, runner, port, others, horde)
+    notes = [f"KoboldCpp ignores: {', '.join(ignored)}"] if ignored else []
+    if horde:
+        from . import horde as H
+        H.write_key_file(cfg)
+        notes.append(H.set_maintenance(cfg, False))
     log = log_path(label)
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "wb") as f:
+        f.write("".join(f"# {n}\n" for n in notes).encode())
+        f.flush()
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
                                 start_new_session=True)
     inst = Instance(
         label=label, file=model.file, runner=runner, pid=proc.pid, proc_start=proc_start(proc.pid),
         container=container, host=cfg.settings.host, port=port, log=str(log),
         started_at=datetime.now().astimezone().isoformat(timespec="seconds"), command=cmd,
+        engine="koboldcpp" if horde else "llama-server", notes=notes,
     )
     _write(inst)
     return inst
@@ -322,7 +345,7 @@ def start(cfg: Config, label: str, runner: str | None = None, port: int | None =
 def config_changed(cfg: Config, inst: Instance) -> bool:
     """True when the model's current config would start a different command than the running one."""
     m = cfg.models.get(inst.label)
-    if m is None:
+    if m is None or inst.engine != "llama-server":
         return False
     try:
         return R.command(cfg, m, inst.runner) != inst.command
@@ -336,6 +359,8 @@ def restart(cfg: Config, label: str) -> Instance:
     inst = next((i for i in live if i.label == label), None)
     if inst is None:
         raise Error(f"'{label}' is not running")
+    if inst.engine != "llama-server":
+        raise Error(f"'{label}' serves the AI Horde; stop it and run: llama-helper horde start {label}")
     model = cfg.get(label)
     _check_files(cfg, model)  # validate before stopping anything
     R.command(cfg, model, inst.runner)
@@ -354,7 +379,7 @@ def wait_ready(inst: Instance, timeout: float = 180, tick=None) -> None:
         if not _alive(inst):
             _mark_exited(inst)
             raise Error(f"'{inst.label}' exited during startup. Last log lines:\n{tail_log(inst.label, 20)}")
-        if health(inst.host, inst.port) == "ok":
+        if health(inst.host, inst.port, HEALTH_PATHS[inst.engine]) == "ok":
             return
         if tick:
             tick()
@@ -402,6 +427,11 @@ def stop(cfg: Config, label: str | None = None, timeout: int = 10) -> str:
                 R.rm_container(engine, name)
                 return label
             raise Error(f"'{label}' is not running")
+    maintenance = None
+    if inst.engine == "koboldcpp":  # like horde-stop-worker.sh: no new jobs, a moment for the current one
+        from . import horde as H
+        maintenance = H.set_maintenance(cfg, True)
+        time.sleep(cfg.settings.horde.stop_grace)
     if inst.container:
         engine = shutil.which(inst.runner)
         if engine:
@@ -409,4 +439,8 @@ def stop(cfg: Config, label: str | None = None, timeout: int = 10) -> str:
             R.rm_container(engine, inst.container)
     _terminate(inst.pid, timeout)
     _state_path(inst.label).unlink(missing_ok=True)
+    if maintenance:
+        H.key_file().unlink(missing_ok=True)
+        with open(inst.log, "a") as f:
+            f.write(f"# {maintenance}\n")
     return inst.label

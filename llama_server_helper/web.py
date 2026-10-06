@@ -146,7 +146,8 @@ def create_app(config_path=None, runner=None) -> Flask:
         return {
             "instances": [
                 {"label": st.instance.label, "state": st.state, "health": st.health, "port": st.instance.port,
-                 "pid": st.instance.pid, "runner": st.instance.runner, "started_at": st.instance.started_at,
+                 "pid": st.instance.pid, "runner": st.instance.runner, "engine": st.instance.engine,
+                 "started_at": st.instance.started_at,
                  "config_changed": cfg is not None and P.config_changed(cfg, st.instance)}
                 for st in sts if st.state != "dead"],
             "exited": [
@@ -410,9 +411,10 @@ def create_app(config_path=None, runner=None) -> Flask:
         label = data.get("label")
         if not label:
             return jsonify(error="label is required"), 400
-        inst = P.start(load(), label, port=data.get("port"), others=data.get("others") or "ask")
+        inst = P.start(load(), label, port=data.get("port"), others=data.get("others") or "ask",
+                       horde=bool(data.get("horde")))
         _bump()
-        return jsonify(label=inst.label, pid=inst.pid, port=inst.port)
+        return jsonify(label=inst.label, pid=inst.pid, port=inst.port, notes=inst.notes)
 
     @app.post("/api/restart")
     def api_restart():
