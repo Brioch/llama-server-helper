@@ -272,7 +272,7 @@ class HordeSettings:
     max_length: int = 512              # --hordegenlen: max tokens generated per job
     max_context_length: int = 0        # --hordemaxctx: 0 is the model's context
     url: str = "https://aihorde.net"
-    stop_grace: int = 10               # seconds in maintenance before stopping, so the current job can finish
+    stop_grace: int = 600              # max seconds stop waits for the current job, in maintenance
     models: dict = field(default_factory=dict)  # label -> Horde model name, overriding the reference lookup
 
 

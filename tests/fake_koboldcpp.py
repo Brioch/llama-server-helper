@@ -28,6 +28,12 @@ if not model or not os.path.exists(model):
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/api/extra/perf":
+            busy = os.path.exists(os.environ.get("FAKE_KCPP_BUSY", "/nonexistent"))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"idle": 0 if busy else 1, "queue": 0}).encode())
+            return
         ok = self.path == "/api/v1/model" and time.time() >= ready_at
         self.send_response(200 if ok else 404)
         self.send_header("Content-Type", "application/json")

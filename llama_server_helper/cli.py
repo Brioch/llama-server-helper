@@ -199,10 +199,11 @@ def build_parser() -> argparse.ArgumentParser:
     _model_options(s, meta=False)
 
     s = sub.add_parser("horde", help="serve a model on the AI Horde with KoboldCpp; show names, your worker, demand")
-    s.add_argument("what", choices=["start", "name", "worker", "demand", "rename", "delete"])
+    s.add_argument("what", choices=["start", "name", "worker", "demand", "stats", "rename", "delete"])
     s.add_argument("label", nargs="?", help="model label (start, name), worker name (worker: default horde.worker_name; "
                                             "delete), or new worker name (rename)")
-    s.add_argument("-n", type=int, default=15, help="models to list (demand)")
+    s.add_argument("-n", type=int, default=15, help="models to list (demand, stats)")
+    s.add_argument("--period", choices=["day", "month", "total"], default="day", help="stats period (default: day)")
     s.add_argument("--worker", metavar="NAME", help="worker to rename (default: horde.worker_name)")
     s.add_argument("--yes", action="store_true", help="delete without asking")
     s.add_argument("--no-wait", action="store_true", help="return right after spawning")
@@ -310,6 +311,18 @@ def cmd_horde(cfg: C.Config, args) -> int:
                       ["  served", f"{w.get('requests_fulfilled', 0)} requests, {w.get('performance') or '-'}"],
                       ["  uptime", _duration(w.get("uptime"))],
                       ["  kudos", f"{w.get('kudos_rewards', 0):.0f}"]]))
+        return 0
+    if args.what == "stats":
+        totals, models = H.stats(cfg, args.period)
+        workers = {m["name"]: m.get("count", 0) for m in H.demand(cfg)}
+        all_requests = sum(n for _, n in models) or 1
+        print(f"{ {'day': 'last day', 'month': 'last month', 'total': 'all time'}[args.period]}: "
+              f"{totals.get('requests', 0)} requests, {totals.get('tokens', 0) / 1e6:.1f}M tokens")
+        rows = [["MODEL", "REQUESTS", "SHARE", "WORKERS", "PER WORKER"]]
+        for name, n in models[:args.n]:
+            w = workers.get(name, 0)
+            rows.append([name, str(n), f"{100 * n / all_requests:.1f}%", str(w), str(n // w) if w else "-"])
+        print(_table(rows))
         return 0
     if args.what == "demand":
         rows = [["MODEL", "QUEUED", "JOBS", "WORKERS", "ETA"]]

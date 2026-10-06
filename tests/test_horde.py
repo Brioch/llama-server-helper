@@ -2,6 +2,7 @@ import json
 import os
 import signal
 import stat
+import threading
 import time
 
 import pytest
@@ -50,10 +51,11 @@ def hz(env, fake, monkeypatch):
     """env with a horde: block using the fake KoboldCpp and the fake Horde, a seeded reference and an API key."""
     with open(env.config_path, "a") as f:
         f.write(f"    hf_repo: someone/Model-A-GGUF\nhorde:\n  worker_name: w\n  koboldcpp: {env.kcpp}\n"
-                f"  koboldcpp_args: []\n  url: {fake.url}\n  stop_grace: 0\n")
+                f"  koboldcpp_args: []\n  url: {fake.url}\n  stop_grace: 10\n")
     env.state_dir.mkdir(parents=True, exist_ok=True)
     (env.state_dir / "horde-models.json").write_text(json.dumps(REFERENCE))
     monkeypatch.setenv(H.KEY_ENV, "secret-key")
+    monkeypatch.setattr(P, "IDLE_CONFIRM", 0.3)
     yield env
     for inst in P.list_instances():
         try:
@@ -85,6 +87,11 @@ def test_resolve_through_quantization_only(hz, monkeypatch):
     lineage(monkeypatch, [("Other/big-model-70b", "quantized"), ("base/Base-70B", "finetune")])
     assert H.resolve(C.load(), "a")[0] == "koboldcpp/Big-Model-70B"
     # a fine-tune of a known model is another model: never reported under its base's name
+    lineage(monkeypatch, [("Other/big-model-70b", None)])  # GGUF repo, relation not stated
+    assert H.resolve(C.load(), "a")[0] == "koboldcpp/Big-Model-70B"
+    lineage(monkeypatch, [("tuner/RP-Tune-70B", "quantized"), ("other/Big-Model-70B", None)])
+    with pytest.raises(C.Error, match="not in the AI Horde"):  # unstated is only trusted on the GGUF repo's own step
+        H.resolve(C.load(), "a")
     lineage(monkeypatch, [("tuner/RP-Tune-70B", "quantized"), ("other/Big-Model-70B", "finetune")])
     with pytest.raises(C.Error, match=r"tried quanter/Whatever, tuner/RP-Tune-70B, Whatever, RP-Tune-70B\)"):
         H.resolve(C.load(), "a")
@@ -170,7 +177,35 @@ def test_horde_start_stop(hz, fake, monkeypatch):
     assert fake.maintenance == [False, True]
     assert not key.exists()
     assert P.status() == []
-    assert P.tail_log("a").endswith("# AI Horde maintenance on\n")
+    assert P.tail_log("a").endswith("# AI Horde maintenance on; current job finished\n")
+
+
+def test_horde_stop_waits_for_the_current_job(hz, fake, monkeypatch):
+    busy = hz.tmp / "busy"
+    busy.touch()
+    monkeypatch.setenv("FAKE_KCPP_BUSY", str(busy))
+    cfg = C.load()
+    cfg.settings.horde.stop_grace = 30
+    inst = P.start(cfg, "a", horde=True)
+    P.wait_ready(inst, timeout=10)
+    done = threading.Event()
+    threading.Thread(target=lambda: (P.stop(cfg, "a"), done.set()), daemon=True).start()
+    assert wait(lambda: fake.maintenance == [False, True])  # maintenance first
+    assert not done.wait(1) and P._pid_alive(inst.pid)  # still generating: not stopped
+    busy.unlink()
+    assert done.wait(10) and not P._pid_alive(inst.pid)
+    assert "current job finished" in P.tail_log("a")
+
+
+def test_horde_stop_gives_up_after_stop_grace(hz, fake, monkeypatch):
+    busy = hz.tmp / "busy"
+    busy.touch()
+    monkeypatch.setenv("FAKE_KCPP_BUSY", str(busy))
+    cfg = C.load()
+    cfg.settings.horde.stop_grace = 1
+    P.wait_ready(P.start(cfg, "a", horde=True), timeout=10)
+    assert P.stop(cfg, "a") == "a"
+    assert "current job still running after 1s; stopped anyway" in P.tail_log("a")
 
 
 def test_horde_start_errors(hz, monkeypatch):
@@ -228,6 +263,17 @@ def test_cli_horde_worker_and_demand(hz, fake, capsys):
     assert out[0].split() == ["MODEL", "QUEUED", "JOBS", "WORKERS", "ETA"]
     assert out[1].split() == ["koboldcpp/Busy", "7708", "23", "2", "120s"] and len(out) == 2
     assert cli.main(["horde", "name"]) == 1
+
+
+def test_cli_horde_stats(hz, fake, capsys):
+    assert cli.main(["horde", "stats", "-n", "2"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "last day: 400 requests, 2.5M tokens"
+    assert out[1].split() == ["MODEL", "REQUESTS", "SHARE", "WORKERS", "PER", "WORKER"]
+    assert out[2].split() == ["koboldcpp/Busy", "300", "75.0%", "2", "150"]
+    assert out[3].split() == ["koboldcpp/Small", "100", "25.0%", "3", "33"] and len(out) == 4
+    assert cli.main(["horde", "stats", "--period", "month"]) == 0
+    assert capsys.readouterr().out.startswith("last month: 9000 requests")
 
 
 def test_cli_horde_rename(hz, fake, capsys):

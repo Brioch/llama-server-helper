@@ -43,6 +43,11 @@ class FakeHorde:
                 elif self.path == "/api/v2/status/models?type=text":
                     self.reply([{"name": "koboldcpp/Small", "queued": 10.0, "jobs": 1.0, "count": 3, "eta": 4},
                                 {"name": "koboldcpp/Busy", "queued": 7708.0, "jobs": 23.0, "count": 2, "eta": 120}])
+                elif self.path == "/api/v2/stats/text/totals":
+                    self.reply({"day": {"requests": 400, "tokens": 2_500_000}, "month": {"requests": 9000, "tokens": 1}})
+                elif self.path == "/api/v2/stats/text/models":
+                    self.reply({"day": {"koboldcpp/Small": 100, "koboldcpp/Busy": 300, "koboldcpp/Gone": 0},
+                                "month": {}, "total": {}})
                 elif self.path == "/api/v2/find_user":
                     self.reply({"worker_ids": ["other", "wid"]})
                 elif self.path.startswith("/api/v2/workers/"):

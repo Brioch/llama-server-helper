@@ -29,6 +29,7 @@ class NeedsConfirm(Error):
 
 OTHERS = ("ask", "replace", "alongside")
 HEALTH_PATHS = {"llama-server": "/health", "koboldcpp": "/api/v1/model"}  # KoboldCpp has no /health
+IDLE_CONFIRM = 3  # seconds KoboldCpp must stay idle: a job popped just before maintenance may not have started yet
 
 
 @dataclass
@@ -407,6 +408,41 @@ def _terminate(pid: int, timeout: float) -> None:
         pass
 
 
+def _koboldcpp_idle(inst: Instance) -> bool | None:
+    """KoboldCpp's own busy flag; None when it doesn't answer."""
+    h = "127.0.0.1" if inst.host in ("", "0.0.0.0") else inst.host
+    try:
+        with urllib.request.urlopen(f"http://{h}:{inst.port}/api/extra/perf", timeout=2) as r:
+            return bool(json.loads(r.read()).get("idle"))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _wait_idle(inst: Instance, timeout: float) -> str:
+    """Wait until KoboldCpp has finished its current job, up to timeout seconds. Ctrl-C stops waiting."""
+    deadline = time.monotonic() + timeout
+    idle_since = None
+    try:
+        while True:
+            idle = _koboldcpp_idle(inst)
+            if idle is None:
+                return "KoboldCpp not answering"
+            if not idle:
+                idle_since = None
+            elif idle_since is None:
+                idle_since = time.monotonic()
+            if idle_since is not None and time.monotonic() - idle_since >= IDLE_CONFIRM:
+                return "current job finished"
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        return "stopped waiting (interrupted)"
+    if idle:
+        return "idle"
+    return f"current job still running after {int(timeout)}s; stopped anyway"
+
+
 def stop(cfg: Config, label: str | None = None, timeout: int = 10) -> str:
     """Stop one instance; with no label, the single running one. Returns the label."""
     live = [st.instance for st in status() if st.state != "dead"]
@@ -428,10 +464,10 @@ def stop(cfg: Config, label: str | None = None, timeout: int = 10) -> str:
                 return label
             raise Error(f"'{label}' is not running")
     maintenance = None
-    if inst.engine == "koboldcpp":  # like horde-stop-worker.sh: no new jobs, a moment for the current one
+    if inst.engine == "koboldcpp":  # no new jobs, then let the current one finish
         from . import horde as H
         maintenance = H.set_maintenance(cfg, True)
-        time.sleep(cfg.settings.horde.stop_grace)
+        maintenance += "; " + _wait_idle(inst, cfg.settings.horde.stop_grace)
     if inst.container:
         engine = shutil.which(inst.runner)
         if engine:

@@ -69,7 +69,10 @@ def _candidates(cfg: Config, model: C.Model) -> list[str]:
     from . import meta
     repos = [model.hf_repo]
     for step in meta.model_infos(cfg, [model])[model.label].get("lineage") or []:
-        if step.get("relation") != "quantized":
+        relation = step.get("relation")
+        if relation is None and len(repos) == 1 and re.search(r"gguf$", model.hf_repo, re.IGNORECASE):
+            relation = "quantized"  # a GGUF repo whose card names its base without saying how: a quantization
+        if relation != "quantized":
             break
         repos.append(step["repo"])
     out = [re.sub(r"[-_.]gguf$", "", r, flags=re.IGNORECASE) for r in repos]
@@ -156,6 +159,13 @@ def worker(cfg: Config, name: str | None = None) -> dict:
 def demand(cfg: Config) -> list[dict]:
     """Text models currently served, most queued first."""
     return sorted(_public(cfg, "/v2/status/models?type=text"), key=lambda m: -(m.get("queued") or 0))
+
+
+def stats(cfg: Config, period: str) -> tuple[dict, list[tuple[str, int]]]:
+    """(text totals for period, [(model, requests)] most used first). period: day, month or total."""
+    totals = _public(cfg, "/v2/stats/text/totals").get(period) or {}
+    models = _public(cfg, "/v2/stats/text/models").get(period) or {}
+    return totals, sorted(models.items(), key=lambda kv: -kv[1])
 
 
 def _owner_call(cfg: Config, method: str, worker_id: str, data=None):

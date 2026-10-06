@@ -133,6 +133,7 @@ llama-helper [--config PATH] [--runner native|docker|podman] COMMAND
   horde   name LABEL                            the model's AI Horde name and size
   horde   worker [NAME]                         your worker on the AI Horde (default: horde.worker_name)
   horde   demand [-n N]                         text models with the most queued work
+  horde   stats [--period day|month|total] [-n N]   text models by requests served, with workers serving them
   horde   rename NEW [--worker OLD]             rename a worker (default: horde.worker_name), keeping its stats
   horde   delete NAME [--yes]                   delete a worker and its stats (earned kudos stay)
   web     [--host H] [--port N]
@@ -167,7 +168,7 @@ horde:
   koboldcpp_args: ["--usecuda"]       # extra KoboldCpp flags, one per item, or one string: "--usecuda --foo 1"
   max_length: 512                     # --hordegenlen: max tokens per job
   max_context_length: 0               # --hordemaxctx: 0 is the model's context
-  stop_grace: 10                      # seconds in maintenance before stopping
+  stop_grace: 600                     # max seconds stop waits for the current job
   models: {}                          # label -> Horde model name, when the lookup below fails
 ```
 
@@ -190,7 +191,8 @@ Model settings are translated to KoboldCpp flags: `ctx_size`, `n_gpu_layers`, `f
 
 KoboldCpp runs as a normal instance on the model's port: `status`, `logs`, `stop` and the card's
 Stop button work as usual. Starting takes the worker out of maintenance; stopping puts it back,
-waits `stop_grace` seconds for the current job, then stops KoboldCpp, like the scripts it replaces.
+waits until KoboldCpp reports it is idle (its current job finished; at most `stop_grace` seconds,
+Ctrl-C stops waiting), then stops KoboldCpp. In maintenance the Horde hands it no new jobs.
 
 ## Runners
 
