@@ -10,6 +10,8 @@ import json
 import os
 import re
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -126,6 +128,77 @@ def write_key_file(cfg: Config) -> Path:
         json.dump({"hordekey": api_key(cfg)}, f)
     os.replace(tmp, path)
     return path
+
+
+def _public(cfg: Config, path: str):
+    """GET a public AI Horde endpoint (no API key)."""
+    try:
+        return _get_json(f"{cfg.settings.horde.url}/api{path}", timeout=20)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise
+        raise Error(f"AI Horde: HTTP {e.code} for {path}")
+    except (OSError, ValueError) as e:
+        raise Error(f"cannot reach the AI Horde: {e}")
+
+
+def worker(cfg: Config, name: str | None = None) -> dict:
+    """A worker's public record, by name; the configured worker_name by default."""
+    name = name or cfg.settings.horde.worker_name
+    if not name:
+        raise Error(f"give a worker name, or set horde: worker_name: in {cfg.path}")
+    try:
+        return _public(cfg, f"/v2/workers/name/{urllib.parse.quote(name, safe='')}")
+    except urllib.error.HTTPError:
+        raise Error(f"no worker named '{name}' on the AI Horde")
+
+
+def demand(cfg: Config) -> list[dict]:
+    """Text models currently served, most queued first."""
+    return sorted(_public(cfg, "/v2/status/models?type=text"), key=lambda m: -(m.get("queued") or 0))
+
+
+def _owner_call(cfg: Config, method: str, worker_id: str, data=None):
+    """PUT or DELETE one of the user's workers, raising Error with the Horde's own message."""
+    headers = {"apikey": api_key(cfg), "Client-Agent": AGENT}
+    try:
+        return _get_json(f"{cfg.settings.horde.url}/api/v2/workers/{worker_id}", data, method, headers, timeout=20)
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read()).get("message")
+        except (ValueError, AttributeError):
+            detail = None
+        raise Error(f"AI Horde refused: HTTP {e.code}" + (f": {detail}" if detail else ""))
+    except (OSError, ValueError) as e:
+        raise Error(f"cannot reach the AI Horde: {e}")
+
+
+def _offline(w: dict, action: str) -> None:
+    if w.get("online"):
+        raise Error(f"worker '{w['name']}' is online; stop the model serving it before you {action} it, "
+                    f"or its next poll recreates '{w['name']}'")
+
+
+def rename(cfg: Config, new: str, old: str | None = None) -> dict:
+    """Rename a worker (the configured one by default), keeping its id and history. Returns its old record."""
+    w = worker(cfg, old)
+    _offline(w, "rename")
+    try:
+        worker(cfg, new)
+    except Error:
+        pass
+    else:
+        raise Error(f"a worker named '{new}' already exists")
+    _owner_call(cfg, "PUT", w["id"], {"name": new})
+    return w
+
+
+def delete(cfg: Config, name: str) -> dict:
+    """Delete a worker and its statistics (not the kudos it earned). Returns its record."""
+    w = worker(cfg, name)
+    _offline(w, "delete")
+    _owner_call(cfg, "DELETE", w["id"])
+    return w
 
 
 def set_maintenance(cfg: Config, on: bool) -> str:

@@ -131,6 +131,10 @@ llama-helper [--config PATH] [--runner native|docker|podman] COMMAND
   config  path | show
   horde   start LABEL [--no-wait] [--replace | --alongside]   serve a model on the AI Horde with KoboldCpp
   horde   name LABEL                            the model's AI Horde name and size
+  horde   worker [NAME]                         your worker on the AI Horde (default: horde.worker_name)
+  horde   demand [-n N]                         text models with the most queued work
+  horde   rename NEW [--worker OLD]             rename a worker (default: horde.worker_name), keeping its stats
+  horde   delete NAME [--yes]                   delete a worker and its stats (earned kudos stay)
   web     [--host H] [--port N]
 ```
 

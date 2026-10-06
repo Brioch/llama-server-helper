@@ -215,6 +215,51 @@ def test_cli_horde(hz, fake, capsys):
     assert cli.main(["stop", "a"]) == 0
 
 
+def test_cli_horde_worker_and_demand(hz, fake, capsys):
+    assert cli.main(["horde", "worker"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("w: online, maintenance off\n")
+    assert "koboldcpp/Model-A" in out and "42 requests, 15.8 tokens per second" in out and "1d 1h" in out
+    assert "1234" in out or "1235" in out
+    assert cli.main(["horde", "worker", "nobody"]) == 1
+    assert "no worker named 'nobody'" in capsys.readouterr().err
+    assert cli.main(["horde", "demand", "-n", "1"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].split() == ["MODEL", "QUEUED", "JOBS", "WORKERS", "ETA"]
+    assert out[1].split() == ["koboldcpp/Busy", "7708", "23", "2", "120s"] and len(out) == 2
+    assert cli.main(["horde", "name"]) == 1
+
+
+def test_cli_horde_rename(hz, fake, capsys):
+    assert cli.main(["horde", "rename", "w2"]) == 1
+    assert "'w' is online; stop the model serving it" in capsys.readouterr().err
+    fake.online = False
+    assert cli.main(["horde", "rename", "Other-Worker"]) == 1
+    assert "'Other-Worker' already exists" in capsys.readouterr().err
+    assert cli.main(["horde", "rename", "w2"]) == 0
+    out = capsys.readouterr().out
+    assert "renamed worker 'w' to 'w2'" in out and "now set horde: worker_name: w2" in out
+    assert fake.updates == [("wid", {"name": "w2"})]
+    _, _, _, key = next(c for c in fake.calls if c[0] == "PUT")
+    assert key == "secret-key"
+
+
+def test_cli_horde_delete(hz, fake, capsys, monkeypatch):
+    assert cli.main(["horde", "delete"]) == 1
+    assert "needs a worker NAME" in capsys.readouterr().err
+    assert cli.main(["horde", "delete", "Other-Worker"]) == 1  # not a tty, no --yes
+    assert "--yes" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: "nope")
+    assert cli.main(["horde", "delete", "Other-Worker"]) == 1
+    assert fake.deleted == []
+    monkeypatch.setattr("builtins.input", lambda prompt: "Other-Worker")
+    assert cli.main(["horde", "delete", "Other-Worker"]) == 0
+    assert fake.deleted == ["oid"]
+    assert cli.main(["horde", "delete", "w", "--yes"]) == 1  # online
+    assert fake.deleted == ["oid"]
+
+
 def test_web_horde_start(hz, fake):
     from llama_server_helper.web import create_app
     client = create_app().test_client()

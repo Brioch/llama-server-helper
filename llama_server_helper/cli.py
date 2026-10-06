@@ -198,9 +198,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--unset", action="append", metavar="FIELD", help="drop an override (repeatable)")
     _model_options(s, meta=False)
 
-    s = sub.add_parser("horde", help="serve a model on the AI Horde with KoboldCpp, or show its Horde name")
-    s.add_argument("what", choices=["start", "name"])
-    s.add_argument("label")
+    s = sub.add_parser("horde", help="serve a model on the AI Horde with KoboldCpp; show names, your worker, demand")
+    s.add_argument("what", choices=["start", "name", "worker", "demand", "rename", "delete"])
+    s.add_argument("label", nargs="?", help="model label (start, name), worker name (worker: default horde.worker_name; "
+                                            "delete), or new worker name (rename)")
+    s.add_argument("-n", type=int, default=15, help="models to list (demand)")
+    s.add_argument("--worker", metavar="NAME", help="worker to rename (default: horde.worker_name)")
+    s.add_argument("--yes", action="store_true", help="delete without asking")
     s.add_argument("--no-wait", action="store_true", help="return right after spawning")
     g = s.add_mutually_exclusive_group()
     g.add_argument("--replace", action="store_true", help="stop any running model first")
@@ -289,8 +293,52 @@ def cmd_start(cfg: C.Config, args) -> int:
     return 0
 
 
+def _duration(seconds: int) -> str:
+    d, rest = divmod(int(seconds or 0), 86400)
+    return f"{d}d {rest // 3600}h" if d else f"{rest // 3600}h {rest % 3600 // 60}m"
+
+
 def cmd_horde(cfg: C.Config, args) -> int:
     from . import horde as H
+    if args.what == "worker":
+        w = H.worker(cfg, args.label)
+        print(f"{w['name']}: {'online' if w.get('online') else 'offline'}, "
+              f"maintenance {'on' if w.get('maintenance_mode') else 'off'}" + (", flagged" if w.get("flagged") else ""))
+        print(_table([["  models", ", ".join(w.get("models") or []) or "-"],
+                      ["  backend", w.get("bridge_agent") or "-"],
+                      ["  context", f"{w.get('max_context_length')}, max length {w.get('max_length')}"],
+                      ["  served", f"{w.get('requests_fulfilled', 0)} requests, {w.get('performance') or '-'}"],
+                      ["  uptime", _duration(w.get("uptime"))],
+                      ["  kudos", f"{w.get('kudos_rewards', 0):.0f}"]]))
+        return 0
+    if args.what == "demand":
+        rows = [["MODEL", "QUEUED", "JOBS", "WORKERS", "ETA"]]
+        for m in H.demand(cfg)[:args.n]:
+            rows.append([m["name"], f"{m.get('queued') or 0:.0f}", f"{m.get('jobs') or 0:.0f}", str(m.get("count", 0)),
+                         f"{m.get('eta') or 0}s"])
+        print(_table(rows))
+        return 0
+    if not args.label:
+        raise C.Error(f"horde {args.what} needs a " + {"rename": "NEW name", "delete": "worker NAME"}.get(args.what, "LABEL"))
+    if args.what == "rename":
+        old = H.rename(cfg, args.label, args.worker)["name"]
+        print(f"renamed worker '{old}' to '{args.label}'")
+        if old == cfg.settings.horde.worker_name:
+            print(f"now set horde: worker_name: {args.label} in {cfg.path}, or the next start registers '{old}' again")
+        return 0
+    if args.what == "delete":
+        w = H.worker(cfg, args.label)
+        if not args.yes:
+            if not sys.stdin.isatty():
+                raise C.Error("rerun with --yes to delete")
+            answer = input(f"delete worker '{w['name']}' and its statistics ({w.get('requests_fulfilled', 0)} requests)? "
+                           f"Kudos already earned stay. Type its name to confirm: ")
+            if answer.strip() != w["name"]:
+                print("cancelled")
+                return 1
+        H.delete(cfg, args.label)
+        print(f"deleted worker '{w['name']}'")
+        return 0
     if args.what == "name":
         name, entry = H.resolve(cfg, args.label)
         print(name)

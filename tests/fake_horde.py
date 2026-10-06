@@ -9,6 +9,10 @@ class FakeHorde:
     def __init__(self, worker_name="w"):
         self.calls = []  # (method, path, body)
         self.maintenance = []
+        self.updates = []  # PUT bodies other than maintenance
+        self.deleted = []
+        self.online = True
+        self.others = {"Other-Worker": {"id": "oid", "name": "Other-Worker", "online": False}}
         self.worker_name = worker_name
         fake = self
 
@@ -26,12 +30,29 @@ class FakeHorde:
                 if self.headers.get("User-Agent", "").startswith("Python-urllib"):
                     self.reply({"message": "blocked like Cloudflare does"}, 403)
                     return
-                if self.path == "/api/v2/find_user":
+                name = self.path.removeprefix("/api/v2/workers/name/")
+                if name in fake.others:
+                    self.reply(fake.others[name])
+                elif self.path == f"/api/v2/workers/name/{fake.worker_name}":
+                    self.reply({"id": "wid", "name": fake.worker_name, "online": fake.online, "maintenance_mode": False,
+                                "models": ["koboldcpp/Model-A"], "bridge_agent": "KoboldCppEmbedWorker:2:x",
+                                "max_context_length": 16384, "max_length": 512, "requests_fulfilled": 42,
+                                "performance": "15.8 tokens per second", "uptime": 90061, "kudos_rewards": 1234.5})
+                elif self.path.startswith("/api/v2/workers/name/"):
+                    self.reply({"message": "Worker not found"}, 404)
+                elif self.path == "/api/v2/status/models?type=text":
+                    self.reply([{"name": "koboldcpp/Small", "queued": 10.0, "jobs": 1.0, "count": 3, "eta": 4},
+                                {"name": "koboldcpp/Busy", "queued": 7708.0, "jobs": 23.0, "count": 2, "eta": 120}])
+                elif self.path == "/api/v2/find_user":
                     self.reply({"worker_ids": ["other", "wid"]})
                 elif self.path.startswith("/api/v2/workers/"):
                     wid = self.path.rsplit("/", 1)[1]
-                    if method == "PUT":
+                    if method == "PUT" and "maintenance" in body:
                         fake.maintenance.append(body["maintenance"])
+                    elif method == "PUT":
+                        fake.updates.append((wid, body))
+                    elif method == "DELETE":
+                        fake.deleted.append(wid)
                     self.reply({"id": wid, "name": fake.worker_name if wid == "wid" else "someone-else"})
                 else:
                     self.reply({"message": "not found"}, 404)
@@ -44,6 +65,9 @@ class FakeHorde:
 
             def do_PUT(self):
                 self.handle_any("PUT")
+
+            def do_DELETE(self):
+                self.handle_any("DELETE")
 
             def log_message(self, *a):
                 pass
