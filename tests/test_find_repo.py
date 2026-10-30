@@ -174,8 +174,8 @@ def test_web_find_and_use(env, local, hub):
     hub.repos = {"unsloth/Qwen3-8B-GGUF": [entry(NAME, 1000)]}
     client = create_app().test_client()
     label = C._label_from_file(NAME)
-    html = client.get("/").get_data(as_text=True)
-    assert html.count('data-action="find-repo"') == 3  # b, big, the Qwen file; not a (config.yaml)
+    assert 'data-action="find-repo"' not in client.get("/").get_data(as_text=True)  # on the edit page only
+    assert 'data-action="find-repo"' in client.get(f"/edit/{label}").get_data(as_text=True)
     job = client.post(f"/api/find-repo/{label}", json={}).get_json()["job"]
     deadline = time.time() + 5
     while time.time() < deadline and client.get(f"/api/jobs/{job}").get_json()["state"] == "running":
@@ -185,8 +185,7 @@ def test_web_find_and_use(env, local, hub):
     assert client.post(f"/api/models/{label}/hf-repo", json={"repo": "bad repo"}).status_code == 400
     assert client.post(f"/api/models/{label}/hf-repo", json={"repo": "https://huggingface.co/unsloth/Qwen3-8B-GGUF"}).status_code == 200
     assert C.load().models[label].hf_repo == "unsloth/Qwen3-8B-GGUF"
-    html = client.get("/").get_data(as_text=True)
-    assert html.count('data-action="find-repo"') == 2
+    assert 'data-action="find-repo"' not in client.get(f"/edit/{label}").get_data(as_text=True)  # repo known
     assert client.post("/api/find-repo/nope", json={}).status_code == 404
 
 

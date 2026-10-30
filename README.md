@@ -207,7 +207,7 @@ Override per invocation with `--runner`. `start --foreground` runs attached with
 ## Web UI
 
 `llama-helper web` serves a page listing every model with its parameters and Start / Stop / Logs /
-Command / Edit / Delete buttons. A running model shows a link to llama-server's own UI and its
+Command / Edit buttons; Delete is on the Edit page. A running model shows a link to llama-server's own UI and its
 OpenAI-compatible base URL; a crashed one shows its log tail. When a running model's config no longer
 matches the command it was started with (edited params, defaults or settings), its card shows a Reload
 button that restarts it with the new config. Other pages: Add (with a picker of
@@ -223,7 +223,7 @@ uploader's quantization of a model lands in the same family; the repo's task (`p
 tags become extra filters. Hugging Face data is fetched on `pull`, by `llama-helper refresh` or the
 page's "Refresh HF metadata" button, and cached in `hf-cache.json`; pages never wait on the network.
 
-For a file without `hf_repo`, "Find HF repo" on its card (or `llama-helper find-repo LABEL`) searches
+For a file without `hf_repo`, "Find HF repo" on its Edit page (or `llama-helper find-repo LABEL`) searches
 Hugging Face for GGUF repos containing a file with the same name and keeps those with the same size.
 If several remain, the local file's SHA-256 (cached in `hash-cache.json`) is compared with each
 repo's. A unique match is offered for confirmation and written to the model's `models.d` file.

@@ -8,6 +8,16 @@
 <p class="dim">Writes <code>{{ cfg.models_d }}/&lt;label&gt;.yaml</code>. Empty fields inherit <code>model_defaults</code>.</p>
 {% endif %}
 {% if error %}<div class="card error-card">{{ error }}</div>{% endif %}
+{% if editing %}
+<div class="card model-tools" data-label="{{ editing.label }}">
+  <div class="confirm-actions">
+    {% if not editing.hf_repo %}<button class="btn btn-ghost" type="button" data-action="find-repo">Find HF repo</button>{% endif %}
+    {% if editing.source.startswith('models.d/') %}<button class="btn btn-ghost danger" type="button" data-action="delete" data-file="{{ editing.file }}">Delete</button>
+    {% elif editing.source == 'discovered' %}<button class="btn btn-ghost danger" type="button" data-action="delete" data-file="{{ editing.file }}" data-purge-only="1">Delete file</button>{% endif %}
+  </div>
+  <div class="find" data-role="find" hidden></div>
+</div>
+{% endif %}
 <form method="post" class="card form">
   {% if copy_sources %}
   <label>Copy config from <select id="copy-from"><option value="">—</option>{% for l in copy_sources %}<option>{{ l }}</option>{% endfor %}</select>

@@ -79,9 +79,6 @@
         <button class="btn btn-ghost" data-action="logs">Logs</button>
         <button class="btn btn-ghost" data-action="command">Command</button>
         {% if m.source != cfg.path.name %}<a class="btn btn-ghost" href="{{ url_for('edit', label=m.label) }}">Edit</a>{% endif %}
-        {% if not m.hf_repo and m.source != cfg.path.name %}<button class="btn btn-ghost" data-action="find-repo">Find HF repo</button>{% endif %}
-        {% if m.source.startswith('models.d/') %}<button class="btn btn-ghost danger" data-action="delete" data-file="{{ m.file }}">Delete</button>
-        {% elif m.source == 'discovered' %}<button class="btn btn-ghost danger" data-action="delete" data-file="{{ m.file }}" data-purge-only="1">Delete file</button>{% endif %}
       </div>
     </div>
     <div class="crash" data-role="crash" hidden>
@@ -103,7 +100,6 @@
     </div>
     {% endif %}
     <div class="confirm" data-role="confirm" hidden></div>
-    <div class="find" data-role="find" hidden></div>
     <pre class="log" data-role="command" hidden></pre>
     <pre class="log" data-role="log" hidden></pre>
   </div>

@@ -156,7 +156,7 @@ function closeButton(jobId) {
   return close;
 }
 
-const cardFor = label => [...document.querySelectorAll('.model-card')].find(c => c.dataset.label === label);
+const cardFor = label => [...document.querySelectorAll('.model-card, .model-tools')].find(c => c.dataset.label === label);
 const tracking = new Set();
 
 // Follows one search job until it ends. Survives page reloads: on load, resumeFinds() calls it again.
@@ -218,7 +218,7 @@ function showConfirm(card, message, confirm, horde) {
 document.addEventListener('click', async e => {
   const btn = e.target.closest('button[data-action]');
   if (!btn) return;
-  const card = btn.closest('.model-card');
+  const card = btn.closest('.model-card, .model-tools');
   const label = btn.dataset.label || card.dataset.label;
   const action = btn.dataset.action;
   showMsg('');
@@ -280,7 +280,8 @@ document.addEventListener('click', async e => {
         purge = !!btn.dataset.file && confirm(`Also delete the file ${btn.dataset.file} from disk? This cannot be undone.`);
       }
       await api(`/api/models/${encodeURIComponent(label)}/delete`, {purge});
-      location.reload();
+      if (card && card.classList.contains('model-tools')) location.href = '/';  // the edit page of a deleted model is gone
+      else location.reload();
       return;
     } else if (action === 'logs') {
       toggleLog(card);
@@ -313,10 +314,8 @@ document.addEventListener('click', async e => {
   }
 });
 
-if (document.getElementById('models')) {
-  new EventSource('/api/events').onmessage = e => applyStatus(JSON.parse(e.data));
-  resumeFinds();
-}
+if (document.getElementById('models')) new EventSource('/api/events').onmessage = e => applyStatus(JSON.parse(e.data));
+if (document.querySelector('.model-tools')) resumeFinds();
 
 const job = document.getElementById('job');
 if (job) {

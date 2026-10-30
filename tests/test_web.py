@@ -64,9 +64,10 @@ def test_crash_feedback_and_dismiss(env, client):
 def test_delete_and_command(env, client):
     env.models_d.mkdir()
     (env.models_d / "x.yaml").write_text("file: b.gguf\ntemperature: 0.1\n")
-    html = client.get("/").get_data(as_text=True)
-    assert html.count('data-action="delete"') == 2  # x (models.d) and big (discovered, purge only); not a
-    assert html.count('data-purge-only="1"') == 1
+    assert 'data-action="delete"' not in client.get("/").get_data(as_text=True)  # on the edit page only
+    html = client.get("/edit/x").get_data(as_text=True)
+    assert 'data-action="delete"' in html and 'data-purge-only="1"' not in html
+    assert 'data-purge-only="1"' in client.get("/edit/big").get_data(as_text=True)  # discovered: the file only
     d = client.get("/api/command/x").get_json()
     assert d["inherited"] == {"ctx_size": 4096} and "--temp 0.1" in d["command"] and "--ctx-size" in d["argv"]
     assert client.get("/api/command/a").get_json()["inherited"] == {"ctx_size": 4096}
@@ -77,8 +78,7 @@ def test_delete_and_command(env, client):
     client.post("/api/stop", json={"label": "x"})
     assert client.post("/api/models/x/delete", json={}).get_json() == {"removed": [str(env.models_d / "x.yaml")]}
     assert not (env.models_d / "x.yaml").exists() and (env.models_dir / "b.gguf").exists()
-    html = client.get("/").get_data(as_text=True)
-    assert 'data-purge-only="1"' in html  # b is discovered again
+    assert 'data-purge-only="1"' in client.get("/edit/b").get_data(as_text=True)  # b is discovered again
     r = client.post("/api/models/b/delete", json={"purge": True}).get_json()
     assert r == {"removed": [str(env.models_dir / "b.gguf")]} and not (env.models_dir / "b.gguf").exists()
 
