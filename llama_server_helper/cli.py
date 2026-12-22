@@ -1,6 +1,7 @@
 """llama-helper command line."""
 
 import argparse
+import contextlib
 import dataclasses
 import json
 import shlex
@@ -154,6 +155,17 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--replace", action="store_true", help="stop any running model first")
     g.add_argument("--alongside", action="store_true", help="start next to a running model (on another port)")
 
+    s = sub.add_parser("bench", help="measure generation speed, optionally across settings (the YAML is not changed)")
+    s.add_argument("label")
+    s.add_argument("--sweep", action="append", default=[], metavar="FIELD=V1,V2",
+                   help="values to try for a model field; 'none' unsets it (repeatable: every combination runs)")
+    s.add_argument("--temp", help="comma-separated temperatures (default: the model's own)")
+    s.add_argument("--prompts", default="qa,code,prose", help="comma-separated built-in prompts: qa, code, prose")
+    s.add_argument("--max-tokens", type=int, default=400)
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--replace", action="store_true", help="stop any running model first")
+    g.add_argument("--alongside", action="store_true", help="start next to a running model (on another port)")
+
     s = sub.add_parser("stop", help="stop a running model")
     s.add_argument("label", nargs="?")
     s.add_argument("--timeout", type=int, default=10)
@@ -295,6 +307,43 @@ def cmd_start(cfg: C.Config, args) -> int:
         print("\ninterrupted; the server keeps running")
         return 130
     print(" ok")
+    return 0
+
+
+def cmd_bench(cfg: C.Config, args) -> int:
+    from . import bench as B
+    cfg.get(args.label)
+    sweeps = [B.parse_sweep(s) for s in args.sweep]
+    prompts = [p.strip() for p in args.prompts.split(",") if p.strip()]
+    unknown = [p for p in prompts if p not in B.PROMPTS]
+    if unknown or not prompts:
+        raise C.Error(f"unknown prompt {', '.join(unknown)}; choose from {', '.join(B.PROMPTS)}")
+    try:
+        temps = [float(t) for t in args.temp.split(",")] if args.temp else [None]
+    except ValueError:
+        raise C.Error(f"--temp must be comma-separated numbers, got {args.temp!r}")
+    others = "replace" if args.replace else "alongside" if args.alongside else "ask"
+    print(f"{'TEMP':<6} {'PROMPT':<7} {'TOK/S':>7} {'TOKENS':>7} {'ACCEPT':>7}")
+    for overrides in B.runs(sweeps):
+        print(f"# {B.describe(overrides)}", flush=True)
+        while True:
+            try:
+                with contextlib.closing(B.run(cfg, args.label, overrides, others, prompts, temps,
+                                              args.max_tokens)) as results:
+                    for name, t, r in results:
+                        tps = f"{r['tps']:.1f}" if r["tps"] is not None else "?"
+                        acc = f"{r['accept']:.0%}" if r["accept"] is not None else "-"
+                        print(f"{'model' if t is None else t:<6} {name:<7} {tps:>7} {r['tokens'] or '?':>7} {acc:>7}",
+                              flush=True)
+                break
+            except P.NeedsConfirm as e:
+                others = _ask_others(e)
+                if others is None:
+                    print("cancelled")
+                    return 1
+            except KeyboardInterrupt:
+                print("\ninterrupted; the model was stopped")
+                return 130
     return 0
 
 
@@ -487,7 +536,8 @@ def main(argv=None) -> int:
             return 0
         return {"list": cmd_list, "start": cmd_start, "status": cmd_status, "logs": cmd_logs,
                 "add": cmd_add, "pull": cmd_pull, "config": cmd_config, "defaults": cmd_defaults,
-                "refresh": cmd_refresh, "find-repo": cmd_find_repo, "horde": cmd_horde}[args.cmd](cfg, args)
+                "refresh": cmd_refresh, "find-repo": cmd_find_repo, "horde": cmd_horde,
+                "bench": cmd_bench}[args.cmd](cfg, args)
     except C.Error as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

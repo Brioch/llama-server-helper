@@ -36,6 +36,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps({"status": "ok" if ok else "loading model"}).encode())
 
+    def do_POST(self):
+        """Chat completion with llama-server's timings: speed is 10 x --spec-draft-n-max (or 10), half the drafts accepted."""
+        if self.path != "/v1/chat/completions":
+            self.send_response(404)
+            self.end_headers()
+            return
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        print(json.dumps({"request": body}), flush=True)
+        n_max = int(arg("--spec-draft-n-max", "1"))
+        timings = {"predicted_n": body.get("max_tokens", 0), "predicted_per_second": 10.0 * n_max}
+        if "--spec-type" in sys.argv:
+            timings.update(draft_n=4 * n_max, draft_n_accepted=2 * n_max)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"choices": [], "timings": timings}).encode())
+
     def log_message(self, *a):
         pass
 

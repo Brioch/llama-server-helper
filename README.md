@@ -133,6 +133,7 @@ llama-helper [--config PATH] [--runner native|docker|podman] COMMAND
   fav | unfav LABEL                             star a model; favorites come first in the web UI
   start   LABEL [--port N] [--no-wait] [--foreground] [--replace | --alongside]
   stop    [LABEL] [--timeout S]
+  bench   LABEL [--sweep FIELD=V1,V2 ...] [--temp T1,T2] [--prompts qa,code,prose] [--max-tokens N] [--replace | --alongside]
   status  [--json] [--clear]
   logs    LABEL [-n N] [-f]
   add     FILE [--label L] [--force] [--<field> V ...] [--extra-args "..."]
@@ -162,6 +163,19 @@ In scripts, pass `--replace` or `--alongside`.
 
 A model that exits before becoming healthy stays listed by `status` (and on its card in the web
 UI) with its last log lines until it is started again or cleared with `status --clear`.
+
+`bench` measures generation speed. It starts the model, waits for `/health`, sends a warm-up request and
+then each built-in prompt (`qa`, `code`, `prose`) at each `--temp` (default: the model's own) with
+`seed: 1`, prints tokens per second and draft acceptance, and stops the model. Each `--sweep` lists values
+to try for one model field, and every combination of the sweeps is one run. The values apply in memory
+only, so the model's YAML is not changed. `none` unsets a field; a run without `spec_type` also drops
+`spec_draft_model` and `spec_draft_n_max`. The first line compares no drafter with a drafter at n_max 4; the
+second compares three draft lengths on prose:
+
+```bash
+llama-helper bench my-model --sweep spec_type=none,draft-dflash2 --sweep spec_draft_n_max=4 --temp 1.0
+llama-helper bench my-model --sweep spec_draft_n_max=2,4,8 --prompts prose --temp 0,1.0
+```
 
 `pull` downloads with `huggingface_hub` (resume and `HF_TOKEN` supported) into `models_dir` and
 registers the file. Naming any shard of a sharded model (`...-00001-of-00003.gguf`) downloads all
