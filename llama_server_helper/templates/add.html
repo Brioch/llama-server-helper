@@ -19,6 +19,7 @@
 </div>
 {% endif %}
 <form method="post" class="card form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   {% if copy_sources %}
   <label>Copy config from <select id="copy-from"><option value="">—</option>{% for l in copy_sources %}<option>{{ l }}</option>{% endfor %}</select>
     <small class="dim">fills the llama-server parameters below; file, label and description are kept</small></label>

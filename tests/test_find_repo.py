@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from conftest import web_client
 from gguf_builder import write_gguf
 from llama_server_helper import config as C
 from llama_server_helper import gguf as G
@@ -170,9 +171,8 @@ def test_cli_find_repo_all(env, local, hub, capsys):
 
 
 def test_web_find_and_use(env, local, hub):
-    from llama_server_helper.web import create_app
     hub.repos = {"unsloth/Qwen3-8B-GGUF": [entry(NAME, 1000)]}
-    client = create_app().test_client()
+    client = web_client()
     label = C._label_from_file(NAME)
     assert 'data-action="find-repo"' not in client.get("/").get_data(as_text=True)  # on the edit page only
     assert 'data-action="find-repo"' in client.get(f"/edit/{label}").get_data(as_text=True)
@@ -226,7 +226,7 @@ def test_same_file_is_hashed_once(env):
 
 def test_web_find_jobs_rejoin_resume_and_dismiss(env, local, monkeypatch):
     import threading
-    from llama_server_helper.web import JOBS, create_app
+    from llama_server_helper.web import JOBS
     JOBS.clear()
     release = threading.Event()
     calls = []
@@ -238,7 +238,7 @@ def test_web_find_jobs_rejoin_resume_and_dismiss(env, local, monkeypatch):
         return {"file": file, "size": 1000, "queries": [], "matches": [], "best": None, "verified": None}
 
     monkeypatch.setattr(hf, "find_repo", slow_find)
-    client = create_app().test_client()
+    client = web_client()
     label = C._label_from_file(NAME)
     first = client.post(f"/api/find-repo/{label}", json={}).get_json()["job"]
     again = client.post(f"/api/find-repo/{label}", json={}).get_json()["job"]  # e.g. clicked after a reload

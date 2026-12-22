@@ -244,6 +244,12 @@ Defaults (edits `model_defaults.yaml`).
 
 It runs on gunicorn (one process, 32 threads), so it works on Linux and macOS but not Windows.
 
+The web UI has no login: anyone who can reach it can start, stop, edit and delete models. It listens on
+`127.0.0.1` by default; only use `--host 0.0.0.0` on a network you trust. Changes must come from its own
+pages: every POST needs the token those pages carry (a new one each time the UI starts, so reload open
+tabs after a restart), and a request whose `Origin` or `Referer` names another site is refused. This
+keeps a web page you visit from driving the UI through your browser.
+
 Parameter count, quantization, training context and disk size are read from each GGUF header
 (cached in `$XDG_STATE_HOME/llama-server-helper/gguf-cache.json`), falling back to the filename.
 For models with an `hf_repo`, the family comes from the repo's `base_model` instead, so every
@@ -282,3 +288,9 @@ uv run pytest
 ```
 
 Tests use a fake `llama-server` (`tests/fake_llama_server.py`), so no GPU or network is needed.
+
+## License
+
+Copyright (C) 2026 Brioch. Licensed under the [GNU Affero General Public License v3.0 or later](LICENSE).
+If you run a modified version for others, including over a network, you must offer them its source
+under the same license. For use under other terms, contact the author.

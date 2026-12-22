@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import web_client
 from gguf_builder import qwen_like
 from llama_server_helper import config as C
 from llama_server_helper import gguf as G
@@ -170,10 +171,9 @@ def test_cli_refresh(env, api, capsys):
 
 
 def test_web_hf_facets_and_refresh(env, api):
-    from llama_server_helper.web import create_app
     env.models_d.mkdir()
     (env.models_d / "x.yaml").write_text("file: b.gguf\nhf_repo: unsloth/gemma-3-12b-it-GGUF\n")
-    client = create_app().test_client()
+    client = web_client()
     html = client.get("/").get_data(as_text=True)
     assert "1 Hugging Face repo without metadata yet" in html and 'id="refresh-meta"' in html
     assert client.post("/api/refresh-meta", json={}).get_json() == {"refreshed": 1, "errors": {}}

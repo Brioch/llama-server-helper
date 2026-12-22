@@ -18,7 +18,9 @@ from llama_server_helper.web import create_app
 def client(env):
     app = create_app()
     app.testing = True
-    yield app.test_client()
+    c = app.test_client()
+    c.environ_base["HTTP_X_CSRF_TOKEN"] = app.config["CSRF_TOKEN"]  # as app.js sends it
+    yield c
     for inst in P.list_instances():
         try:
             os.killpg(inst.pid, signal.SIGKILL)
@@ -402,3 +404,28 @@ def test_review_web(env, client):
     assert client.post("/edit/big", data={"file": "big-00001-of-00002.gguf", "label": "big", "threads": "4"}).status_code == 302
     m = C.load().models["big"]
     assert m.rating == 5 and m.threads == 4
+
+
+def test_csrf_refuses_requests_from_other_sites(env, client):
+    app = client.application
+    token = app.config["CSRF_TOKEN"]
+    bare = app.test_client()  # no token, like a form or fetch from another site
+    r = bare.post("/api/dismiss", json={})
+    assert r.status_code == 403 and "did not come from a page" in r.get_json()["error"]
+    r = bare.post("/defaults", data={"ctx_size": "32"})
+    assert r.status_code == 403 and "reload the page" in r.get_data(as_text=True)
+    assert not (env.config_dir / "model_defaults.yaml").exists()
+    # a valid token sent from another origin is refused too
+    for header in ("Origin", "Referer"):
+        r = client.post("/api/dismiss", json={}, headers={header: "http://evil.example/page"})
+        assert r.status_code == 403
+    assert client.post("/api/dismiss", json={}, headers={"Origin": "null"}).status_code == 403
+    assert bare.post("/api/dismiss", json={}, headers={"X-CSRF-Token": "wrong"}).status_code == 403
+    # same origin with the token: accepted, through the header or the form field
+    assert client.post("/api/dismiss", json={}, headers={"Origin": "http://localhost"}).status_code == 200
+    r = bare.post("/defaults", data={"ctx_size": "32", "csrf_token": token}, headers={"Referer": "http://localhost/defaults"})
+    assert r.status_code == 302 and "ctx_size: 32" in (env.config_dir / "model_defaults.yaml").read_text()
+    # GETs need no token, and every page carries it for its forms and fetch()
+    html = bare.get("/defaults").get_data(as_text=True)
+    assert f'<meta name="csrf-token" content="{token}">' in html
+    assert f'name="csrf_token" value="{token}"' in html

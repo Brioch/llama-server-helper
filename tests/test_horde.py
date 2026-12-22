@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+from conftest import web_client
 from fake_horde import FakeHorde
 from llama_server_helper import cli
 from llama_server_helper import config as C
@@ -307,8 +308,7 @@ def test_cli_horde_delete(hz, fake, capsys, monkeypatch):
 
 
 def test_web_horde_start(hz, fake):
-    from llama_server_helper.web import create_app
-    client = create_app().test_client()
+    client = web_client()
     r = client.post("/api/start", json={"label": "a", "horde": True})
     assert r.status_code == 200 and "AI Horde maintenance off" in r.get_json()["notes"]
     [inst] = client.get("/api/status").get_json()["instances"]

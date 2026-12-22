@@ -1,11 +1,14 @@
 """Flask web UI. Imports the core directly; state comes from process.status()."""
 
+import hmac
 import io
 import json
+import secrets
 import shlex
 import threading
 import time
 import uuid
+from urllib.parse import urlsplit
 
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, url_for
 
@@ -21,6 +24,7 @@ KEEP_ALIVE = 30  # seconds of silence before a stream sends a comment, so a clos
 LOG_LINES = 200
 FOLLOW_INTERVAL = 1  # seconds between checks of a followed log or job
 WEB_THREADS = 32  # each open tab holds up to three streams, one thread each
+CSRF_FIELD = "csrf_token"  # hidden field of every form; fetch() sends the X-CSRF-Token header instead
 
 # Bumped by web actions that change the status, so /api/events sends the change at once.
 _changed = threading.Condition()
@@ -127,6 +131,7 @@ def create_app(config_path=None, runner=None) -> Flask:
     app.jinja_env.filters["ctx"] = lambda n: f"{n // 1024}k" if n and n % 1024 == 0 else n
     app.config["LSH_CONFIG"] = config_path
     app.config["LSH_RUNNER"] = runner
+    app.config["CSRF_TOKEN"] = secrets.token_urlsafe(32)  # new on each start: open pages must be reloaded
 
     def load() -> C.Config:
         cfg = C.load(app.config["LSH_CONFIG"])
@@ -155,6 +160,25 @@ def create_app(config_path=None, runner=None) -> Flask:
                  "log": st.instance.log}
                 for st in sts if st.state == "dead"],
         }
+
+    @app.context_processor
+    def csrf():
+        return {"csrf_token": app.config["CSRF_TOKEN"]}
+
+    @app.before_request
+    def same_origin_only():
+        """Refuse changes sent by other sites: a foreign Origin/Referer, or no token from one of our pages."""
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return None
+        source = request.headers.get("Origin") or request.headers.get("Referer")
+        foreign = source is not None and urlsplit(source).netloc != request.host
+        token = request.headers.get("X-CSRF-Token") or request.form.get(CSRF_FIELD, "")
+        if not foreign and hmac.compare_digest(token, app.config["CSRF_TOKEN"]):
+            return None
+        msg = "refused: this request did not come from a page of this web UI (reload the page and try again)"
+        if request.path.startswith("/api/"):
+            return jsonify(error=msg), 403
+        return render_template("error.html", error=msg), 403
 
     @app.errorhandler(P.NeedsConfirm)
     def on_needs_confirm(e):
@@ -214,7 +238,7 @@ def create_app(config_path=None, runner=None) -> Flask:
     def defaults():
         cfg = load()
         if request.method == "POST":
-            entry = {k: v for k, v in request.form.items() if v != ""}
+            entry = {k: v for k, v in request.form.items() if v != "" and k != CSRF_FIELD}
             try:
                 C.write_defaults(cfg, entry)
             except C.Error as e:
@@ -327,7 +351,7 @@ def create_app(config_path=None, runner=None) -> Flask:
         ctx = {"cfg": cfg, "fields": C.FIELDS, "files": [f for f in files if f not in loras], "loras": loras,
                "form": form, "editing": editing, "hints": _hints(cfg.model_defaults), "copy_sources": copy_sources}
         if request.method == "POST":
-            entry = {k: v for k, v in request.form.items() if v != "" and k != "force"}
+            entry = {k: v for k, v in request.form.items() if v != "" and k not in ("force", CSRF_FIELD)}
             try:
                 if editing:
                     entry = {**{k: editing.raw[k] for k in ("rating", "comment") if k in editing.raw}, **entry}

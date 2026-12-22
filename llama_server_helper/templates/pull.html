@@ -11,6 +11,7 @@
 </div>
 {% else %}
 <form method="post" class="card form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <label>Repo id
     <span class="row"><input name="repo_id" id="repo-id" required value="{{ form.get('repo_id', '') }}" placeholder="unsloth/Qwen3-8B-GGUF">
     <button class="btn btn-ghost" type="button" id="list-files">List files</button></span>

@@ -70,3 +70,12 @@ def env(tmp_path, monkeypatch):
         models_d=config_dir / "models.d", port=port, fake=fake, kcpp=kcpp,
         state_dir=tmp_path / "state" / "llama-server-helper",
     )
+
+
+def web_client():
+    """Web UI test client sending the CSRF token, as the UI's own pages do."""
+    from llama_server_helper.web import create_app
+    app = create_app()
+    client = app.test_client()
+    client.environ_base["HTTP_X_CSRF_TOKEN"] = app.config["CSRF_TOKEN"]
+    return client

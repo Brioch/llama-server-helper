@@ -4,6 +4,7 @@
 <p class="dim">Every model inherits these. Saved to <code>{{ cfg.defaults_path }}</code>, which overrides the <code>model_defaults</code> block of <code>{{ cfg.path }}</code>; values from that block are shown as placeholders. Leave a field empty to keep the config.yaml value.</p>
 {% if error %}<div class="card error-card">{{ error }}</div>{% endif %}
 <form method="post" class="card form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   {% include "_fields.html" %}
   <button class="btn btn-start" type="submit">Save</button>
 </form>
