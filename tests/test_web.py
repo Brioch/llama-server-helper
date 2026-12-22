@@ -136,6 +136,34 @@ def test_edit(env, client):
     assert client.get("/edit/nope").status_code == 404
 
 
+def test_edit_reasoning_effort_and_spec(env, client):
+    env.models_d.mkdir()
+    (env.models_d / "x.yaml").write_text("file: b.gguf\nreasoning_effort: high\nspec_type: draft-dflash\n")
+    html = client.get("/edit/x").get_data(as_text=True)
+    assert 'name="reasoning_effort"' in html and "<option selected>high</option>" in html
+    assert 'name="spec_type"' in html and "<option selected>draft-dflash</option>" in html
+    assert 'name="spec_draft_model"' in html and 'name="spec_draft_n_max"' in html
+    assert 'name="image_min_tokens"' in html and 'name="image_max_tokens"' in html
+    r = client.post("/edit/x", data={"file": "b.gguf", "label": "x", "reasoning_effort": "xhigh",
+                                     "spec_type": "draft-dflash", "spec_draft_model": "dflash/d.gguf",
+                                     "spec_draft_n_max": "3", "image_min_tokens": "1024", "image_max_tokens": "4096",
+                                     "mcp_servers_config": "mcp.json"})
+    assert r.status_code == 302
+    data = yaml.safe_load((env.models_d / "x.yaml").read_text())
+    assert data["reasoning_effort"] == "xhigh" and data["spec_type"] == "draft-dflash"
+    assert data["spec_draft_model"] == "dflash/d.gguf" and data["spec_draft_n_max"] == 3
+    assert data["image_min_tokens"] == 1024 and data["image_max_tokens"] == 4096
+    assert data["mcp_servers_config"] == "mcp.json" and 'name="mcp_servers_config"' in html
+    assert 'name="ui_mcp_proxy"' in html and 'name="ui_mcp_proxy_allow_private_urls"' in html
+    r = client.post("/edit/x", data={"file": "b.gguf", "label": "x", "ui_mcp_proxy": "true",
+                                     "ui_mcp_proxy_allow_private_urls": "true"})
+    assert r.status_code == 302
+    data = yaml.safe_load((env.models_d / "x.yaml").read_text())
+    assert data["ui_mcp_proxy"] is True and data["ui_mcp_proxy_allow_private_urls"] is True
+    r = client.post("/edit/x", data={"file": "b.gguf", "label": "x", "reasoning_effort": "huge"})
+    assert r.status_code == 400 and "reasoning_effort must be one of" in r.get_data(as_text=True)
+
+
 def test_api_start_stop_logs(env, client):
     r = client.post("/api/start", json={"label": "a"})
     assert r.status_code == 200 and r.get_json()["port"] == env.port

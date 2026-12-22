@@ -22,6 +22,10 @@ def _model_options(p: argparse.ArgumentParser, meta: bool = True) -> None:
             g.add_argument(opt, action=argparse.BooleanOptionalAction, default=None, dest=name)
         elif kind == "tristate":
             g.add_argument(opt, choices=C.TRISTATE, dest=name)
+        elif kind == "effort":
+            g.add_argument(opt, choices=C.REASONING_EFFORTS, dest=name)
+        elif kind == "spec":
+            g.add_argument(opt, choices=C.SPEC_TYPES, dest=name)
         else:
             g.add_argument(opt, type={"int": int, "float": float}.get(kind, str), dest=name)
     g.add_argument("--extra-args", metavar="ARGS", help="extra llama-server flags as one quoted string")

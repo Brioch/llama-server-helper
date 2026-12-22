@@ -6,6 +6,10 @@
     <select name="{{ name }}"><option value="">inherit{% if hint is not none %} ({{ hint }}){% endif %}</option><option value="true" {{ 'selected' if form.get(name) == 'true' }}>yes</option><option value="false" {{ 'selected' if form.get(name) == 'false' }}>no</option></select>
   {% elif kind == 'tristate' %}
     <select name="{{ name }}"><option value="">inherit{% if hint is not none %} ({{ hint }}){% endif %}</option>{% for o in ['on', 'off', 'auto'] %}<option {{ 'selected' if form.get(name) == o }}>{{ o }}</option>{% endfor %}</select>
+  {% elif kind == 'effort' %}
+    <select name="{{ name }}"><option value="">inherit{% if hint is not none %} ({{ hint }}){% endif %}</option>{% for o in ['default', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] %}<option {{ 'selected' if form.get(name) == o }}>{{ o }}</option>{% endfor %}</select>
+  {% elif kind == 'spec' %}
+    <select name="{{ name }}"><option value="">inherit{% if hint is not none %} ({{ hint }}){% endif %}</option>{% for o in ['none', 'draft-simple', 'draft-eagle3', 'draft-mtp', 'draft-dflash', 'draft-dspark', 'draft-dflash2', 'draft-lilicorr', 'ngram-simple', 'ngram-map-k', 'ngram-map-k4v', 'ngram-mod', 'ngram-cache'] %}<option {{ 'selected' if form.get(name) == o }}>{{ o }}</option>{% endfor %}</select>
   {% elif kind == 'int' %}
     <input name="{{ name }}" type="number" step="1" value="{{ form.get(name, '') }}" placeholder="{{ hint if hint is not none else '' }}">
   {% elif kind == 'float' %}

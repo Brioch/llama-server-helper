@@ -60,11 +60,20 @@ FIELDS: dict[str, tuple[str, str]] = {
     "cache_ram": ("--cache-ram", "int"),
     "flash_attn": ("--flash-attn", "tristate"),
     "jinja": ("--jinja", "bool"),
+    "ui_mcp_proxy": ("--ui-mcp-proxy", "bool"),  # enable the UI MCP CORS proxy (Use proxy in the llama-server UI)
+    "ui_mcp_proxy_allow_private_urls": ("--ui-mcp-proxy-allow-private-urls", "bool"),
+    "mcp_servers_config": ("--mcp-servers-config", "str"),  # JSON config of stdio MCP servers; path relative to models_dir
     "reasoning": ("--reasoning", "tristate"),
+    "reasoning_effort": ("--reasoning-effort", "effort"),
     "chat_template": ("--chat-template", "str"),
     "mmproj": ("--mmproj", "str"),
+    "image_min_tokens": ("--image-min-tokens", "int"),
+    "image_max_tokens": ("--image-max-tokens", "int"),
     "lora": ("--lora", "str"),
     "lora_scale": ("--lora-scaled", "float"),  # emitted with lora as --lora-scaled FILE:SCALE
+    "spec_type": ("--spec-type", "spec"),  # one type in the form/CLI; YAML may hold a comma-separated list
+    "spec_draft_model": ("--spec-draft-model", "str"),  # -md / --model-draft; path relative to models_dir
+    "spec_draft_n_max": ("--spec-draft-n-max", "int"),
     "threads": ("--threads", "int"),
     "kv_unified": ("--kv-unified", "bool"),
     "ctx_checkpoints": ("--ctx-checkpoints", "int"),
@@ -79,6 +88,10 @@ FIELDS: dict[str, tuple[str, str]] = {
 META_FIELDS = {"label": "str", "file": "str", "description": "str", "hf_repo": "str", "port": "int", "tags": "tags",
                "rating": "rating", "comment": "str"}
 TRISTATE = ("on", "off", "auto")
+REASONING_EFFORTS = ("default", "minimal", "low", "medium", "high", "xhigh", "max")
+SPEC_TYPES = ("none", "draft-simple", "draft-eagle3", "draft-mtp", "draft-dflash", "draft-dspark",
+              "draft-dflash2", "draft-lilicorr", "ngram-simple", "ngram-map-k", "ngram-map-k4v",
+              "ngram-mod", "ngram-cache")
 
 
 @dataclass
@@ -109,11 +122,20 @@ class Model:
     cache_ram: int | None = None
     flash_attn: str | None = None
     jinja: bool | None = None
+    ui_mcp_proxy: bool | None = None
+    ui_mcp_proxy_allow_private_urls: bool | None = None
+    mcp_servers_config: str | None = None
     reasoning: str | None = None
+    reasoning_effort: str | None = None
     chat_template: str | None = None
     mmproj: str | None = None
+    image_min_tokens: int | None = None
+    image_max_tokens: int | None = None
     lora: str | None = None
     lora_scale: float | None = None
+    spec_type: str | None = None
+    spec_draft_model: str | None = None
+    spec_draft_n_max: int | None = None
     threads: int | None = None
     kv_unified: bool | None = None
     ctx_checkpoints: int | None = None
@@ -187,10 +209,23 @@ def _coerce_value(name: str, kind: str, value, where: str):
             if s in TRISTATE:
                 return s
             raise ValueError
+        if kind == "effort":
+            s = str(value).lower()
+            if s in REASONING_EFFORTS:
+                return s
+            raise ValueError
+        if kind == "spec":
+            items = value if isinstance(value, list) else str(value).split(",")
+            parts = [str(item).strip().lower() for item in items]
+            if parts and all(p in SPEC_TYPES for p in parts):
+                return ",".join(parts)
+            raise ValueError
     except (TypeError, ValueError):
         pass
     expected = {"tristate": "one of on/off/auto", "tags": "a list or comma-separated string",
-                "rating": "an integer from 1 to 5"}.get(kind, kind)
+                "rating": "an integer from 1 to 5",
+                "effort": "one of " + ", ".join(REASONING_EFFORTS),
+                "spec": "one of " + ", ".join(SPEC_TYPES)}.get(kind, kind)
     raise Error(f"{where}: {name} must be {expected}, got {value!r}")
 
 
@@ -233,7 +268,7 @@ def model_args(m: Model, map_path) -> list[str]:
         if kind == "bool":
             if v:
                 args.append(flag)
-        elif name == "mmproj":
+        elif name in ("mmproj", "spec_draft_model", "mcp_servers_config"):
             args += [flag, map_path(v)]
         elif name == "lora":
             args += ["--lora-scaled", f"{map_path(v)}:{m.lora_scale}"] if m.lora_scale is not None else [flag, map_path(v)]
@@ -670,6 +705,8 @@ llama_server: llama-server           # native binary, looked up in PATH or absol
 # Every model inherits these. Any key from `llama-helper add --help` works here.
 model_defaults:
   jinja: true
+  # ui_mcp_proxy / mcp_servers_config on a non-loopback host (or in a container): llama-server
+  # refuses to start without an API key. Put LLAMA_API_KEY in the environment or .env, never here.
 
 # Inline models. Prefer `llama-helper add` or models.d/<label>.yaml next to this file.
 # Every .gguf in models_dir is also listed automatically with model_defaults.

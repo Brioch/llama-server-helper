@@ -44,6 +44,28 @@ def test_empty_gpu_args_and_missing_engine(env, monkeypatch):
         R.command(cfg, cfg.models["a"])
 
 
+def test_ui_mcp_proxy_allow_private_urls(env, which):
+    cfg = C.load()
+    m = C.Model(label="x", file="a.gguf", ui_mcp_proxy=True, ui_mcp_proxy_allow_private_urls=True)
+    for runner in (None, "docker", "podman"):
+        cmd = R.command(cfg, m, runner=runner)
+        assert "--ui-mcp-proxy" in cmd and "--ui-mcp-proxy-allow-private-urls" in cmd
+    # unset (the default) or false: not passed, llama-server refuses private URLs itself
+    assert "--ui-mcp-proxy" not in R.command(cfg, C.Model(label="x", file="a.gguf"))
+    m.ui_mcp_proxy = False
+    m.ui_mcp_proxy_allow_private_urls = False
+    assert "--ui-mcp-proxy" not in R.command(cfg, m) and "--ui-mcp-proxy-allow-private-urls" not in R.command(cfg, m)
+
+
+def test_mcp_servers_config(env, which):
+    cfg = C.load()
+    m = C.Model(label="x", file="a.gguf", mcp_servers_config="mcp.json")
+    assert R.command(cfg, m)[R.command(cfg, m).index("--mcp-servers-config") + 1] == str(env.models_dir / "mcp.json")
+    d = R.command(cfg, m, runner="docker")
+    assert d[d.index("--mcp-servers-config") + 1] == "/models/mcp.json"
+    assert "--mcp-servers-config" not in R.command(cfg, C.Model(label="x", file="a.gguf"))
+
+
 def test_lora_args(env, which):
     cfg = C.load()
     m = C.Model(label="x", file="a.gguf", lora="style.gguf")
@@ -52,3 +74,18 @@ def test_lora_args(env, which):
     assert R.command(cfg, m)[-2:] == ["--lora-scaled", f"{env.models_dir / 'style.gguf'}:0.5"]
     m.lora = None  # a scale alone does nothing
     assert "--lora-scaled" not in R.command(cfg, m)
+
+
+def test_llama_api_key_passed_by_name(env, which, monkeypatch):
+    cfg = C.load()
+    m = cfg.models["a"]
+    monkeypatch.delenv("LLAMA_API_KEY", raising=False)
+    native = R.command(cfg, m)
+    for runner in ("docker", "podman"):
+        assert "-e" not in R.command(cfg, m, runner=runner)
+    monkeypatch.setenv("LLAMA_API_KEY", "secret")
+    for runner in ("docker", "podman"):
+        d = R.command(cfg, m, runner=runner)
+        assert d[d.index("-e") + 1] == "LLAMA_API_KEY" and d.index("-e") < d.index(cfg.settings.image)
+        assert not any("secret" in a for a in d)
+    assert R.command(cfg, m) == native

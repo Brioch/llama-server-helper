@@ -15,7 +15,7 @@ ALIASES = {"-c": "ctx_size", "-ngl": "n_gpu_layers", "-n": "n_predict", "-np": "
            "-ctv": "cache_type_v", "--n-gpu-layers": "n_gpu_layers", "--gpu-layers": "n_gpu_layers",
            "--predict": "n_predict", "--temp": "temperature", "--threads": "threads", "-kvu": "kv_unified",
            "--swa-checkpoints": "ctx_checkpoints", "-ctxcp": "ctx_checkpoints", "-mg": "main_gpu", "-ts": "tensor_split", "-sm": "split_mode",
-           "-s": "seed"}
+           "-s": "seed", "-md": "spec_draft_model", "--model-draft": "spec_draft_model"}
 # --lora-scaled takes FILE:SCALE[,...]; leave it in extra_args
 FLAG_TO_FIELD = {**{flag: name for name, (flag, _) in C.FIELDS.items() if name != "lora_scale"}, **ALIASES}
 

@@ -50,7 +50,12 @@ models: []                     # optional inline entries
 
 Secrets go in a `.env` file next to `config.yaml` (`chmod 600` it): `KEY=value` lines, optionally
 quoted or prefixed with `export`, loaded with the config. Variables already set in the environment
-take precedence. Useful for `AI_HORDE_API_KEY` and `HF_TOKEN`.
+take precedence. Useful for `AI_HORDE_API_KEY`, `HF_TOKEN` and `LLAMA_API_KEY`.
+
+`LLAMA_API_KEY` is llama-server's `--api-key`: the native runner inherits it and containers get it
+with `-e LLAMA_API_KEY`, so it never shows in a command line. llama-server refuses to start with
+`ui_mcp_proxy` or `mcp_servers_config` on a non-loopback host (containers always are) unless it is
+set; clients (the llama.cpp web UI settings, scripts) must then send it. `/health` stays open.
 
 The tool never rewrites `config.yaml`. It writes `models.d/<label>.yaml` (one per model) and
 `model_defaults.yaml` (overrides for the `model_defaults` block, edited from the UI or with
@@ -98,11 +103,20 @@ cache_type_v: q8_0               # --cache-type-v
 cache_ram: 4096                  # --cache-ram
 flash_attn: auto                 # --flash-attn on|off|auto
 jinja: true                      # --jinja
+ui_mcp_proxy: true                     # --ui-mcp-proxy: enable the UI MCP CORS proxy (Use proxy in the llama-server UI)
+ui_mcp_proxy_allow_private_urls: true  # --ui-mcp-proxy-allow-private-urls: let the UI MCP proxy reach local/LAN MCP servers
+mcp_servers_config: mcp.json           # --mcp-servers-config, relative to models_dir: JSON file listing stdio MCP servers (mcpServers: command/args); llama-server starts them itself, no browser fetch
 reasoning: "on"                  # --reasoning on|off|auto (quote on/off in YAML)
+reasoning_effort: "high"         # --reasoning-effort default|minimal|low|medium|high|xhigh|max
 chat_template: ""                # --chat-template
 mmproj: mmproj-f16.gguf          # --mmproj, relative to models_dir
+image_min_tokens: 1024           # --image-min-tokens (vision models with dynamic resolution)
+image_max_tokens: 4096           # --image-max-tokens
 lora: my-style-lora.gguf         # --lora, relative to models_dir
 lora_scale: 0.8                  # with lora: --lora-scaled FILE:0.8
+spec_type: draft-dflash          # --spec-type, comma-separated list
+spec_draft_model: dflash.gguf    # --spec-draft-model (-md), relative to models_dir
+spec_draft_n_max: 3              # --spec-draft-n-max
 threads: 16                      # --threads
 extra_args: "--cache-ram 4096"   # anything else, string or list
 ```

@@ -56,6 +56,29 @@ def test_add_rm(env, capsys):
     assert "b.gguf" in capsys.readouterr().out and not (env.models_dir / "b.gguf").exists()
 
 
+def test_add_reasoning_effort_and_spec(env):
+    assert main(["add", "b.gguf", "--label", "bee", "--reasoning-effort", "high",
+                 "--spec-type", "draft-dflash", "--spec-draft-model", "dflash/d.gguf",
+                 "--spec-draft-n-max", "3"]) == 0
+    data = yaml.safe_load((env.models_d / "bee.yaml").read_text())
+    assert data["reasoning_effort"] == "high" and data["spec_type"] == "draft-dflash"
+    assert data["spec_draft_model"] == "dflash/d.gguf" and data["spec_draft_n_max"] == 3
+    with pytest.raises(SystemExit):  # argparse rejects an unknown effort level
+        main(["add", "b.gguf", "--label", "bee2", "--reasoning-effort", "huge"])
+
+
+def test_add_ui_mcp_proxy_allow_private_urls(env):
+    assert main(["add", "b.gguf", "--label", "bee", "--ui-mcp-proxy",
+                 "--ui-mcp-proxy-allow-private-urls", "--mcp-servers-config", "mcp.json"]) == 0
+    data = yaml.safe_load((env.models_d / "bee.yaml").read_text())
+    assert data["ui_mcp_proxy"] is True and data["ui_mcp_proxy_allow_private_urls"] is True
+    assert data["mcp_servers_config"] == "mcp.json"
+    assert main(["add", "b.gguf", "--label", "bee2", "--no-ui-mcp-proxy",
+                 "--no-ui-mcp-proxy-allow-private-urls"]) == 0
+    data = yaml.safe_load((env.models_d / "bee2.yaml").read_text())
+    assert data["ui_mcp_proxy"] is False and data["ui_mcp_proxy_allow_private_urls"] is False
+
+
 def test_start_status_stop(env, capsys):
     assert main(["start", "a"]) == 0
     assert " ok" in capsys.readouterr().out

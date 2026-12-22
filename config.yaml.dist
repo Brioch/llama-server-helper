@@ -28,6 +28,8 @@ horde:
 model_defaults:
   jinja: true
   flash_attn: auto
+  # ui_mcp_proxy / mcp_servers_config on a non-loopback host (or in a container): llama-server
+  # refuses to start without an API key. Put LLAMA_API_KEY in the environment or .env, never here.
 
 # Inline model entries. `llama-helper add` and the web UI write models.d/<label>.yaml instead.
 models:

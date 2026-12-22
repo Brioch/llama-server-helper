@@ -65,6 +65,41 @@ def test_model_args():
     assert args == ["--ctx-size", "10", "--temp", "0.7", "--flash-attn", "auto", "--jinja",
                     "--mmproj", "/models/mm.gguf", "--foo", "x y"]
     assert C.model_args(C.Model(label="m", file="f", jinja=False), str) == []
+    # reasoning_effort and the speculative-decoding fields; the draft model is a models_dir path like mmproj
+    m = C.Model(label="m", file="f.gguf", reasoning_effort="high", spec_type="draft-dflash",
+                spec_draft_model="dflash/d.gguf", spec_draft_n_max=3)
+    assert C.model_args(m, lambda p: f"/models/{p}") == [
+        "--reasoning-effort", "high", "--spec-type", "draft-dflash",
+        "--spec-draft-model", "/models/dflash/d.gguf", "--spec-draft-n-max", "3"]
+    assert C.model_args(C.Model(label="m", file="f", image_min_tokens=1024, image_max_tokens=4096), str) == [
+        "--image-min-tokens", "1024", "--image-max-tokens", "4096"]
+    # bare bool flag, only when true (unset/false leaves llama-server's default)
+    assert C.model_args(C.Model(label="m", file="f", ui_mcp_proxy=True), str) == ["--ui-mcp-proxy"]
+    assert C.model_args(C.Model(label="m", file="f", ui_mcp_proxy=False), str) == []
+    assert C.model_args(C.Model(label="m", file="f", ui_mcp_proxy_allow_private_urls=True), str) == [
+        "--ui-mcp-proxy-allow-private-urls"]
+    assert C.model_args(C.Model(label="m", file="f", ui_mcp_proxy_allow_private_urls=False), str) == []
+    assert C.model_args(C.Model(label="m", file="f"), str) == []
+    assert C.coerce({"ui_mcp_proxy_allow_private_urls": "yes"}, "t") == {"ui_mcp_proxy_allow_private_urls": True}
+    # --mcp-servers-config takes a models_dir-relative path, mapped like mmproj
+    assert C.model_args(C.Model(label="m", file="f", mcp_servers_config="mcp.json"),
+                        lambda p: f"/models/{p}") == ["--mcp-servers-config", "/models/mcp.json"]
+    assert C.coerce({"mcp_servers_config": "mcp.json"}, "t") == {"mcp_servers_config": "mcp.json"}
+
+
+def test_reasoning_effort_and_spec_coerce():
+    e = C.coerce({"reasoning_effort": "HIGH", "spec_type": "draft-dflash", "spec_draft_n_max": "3",
+                  "spec_draft_model": "dflash/d.gguf"}, "t")
+    assert e == {"reasoning_effort": "high", "spec_type": "draft-dflash",
+                 "spec_draft_n_max": 3, "spec_draft_model": "dflash/d.gguf"}
+    assert C.coerce({"reasoning_effort": ""}, "t") == {}
+    with pytest.raises(C.Error, match="reasoning_effort must be one of"):
+        C.coerce({"reasoning_effort": "huge"}, "t")
+    # spec_type: one type in the form/CLI, but YAML may hold a comma-separated list
+    assert C.coerce({"spec_type": "Draft-DFlash, ngram-simple"}, "t") == {"spec_type": "draft-dflash,ngram-simple"}
+    assert C.coerce({"spec_type": ["draft-mtp", "ngram-mod"]}, "t") == {"spec_type": "draft-mtp,ngram-mod"}
+    with pytest.raises(C.Error, match="spec_type must be one of"):
+        C.coerce({"spec_type": "draft-unknown"}, "t")
 
 
 def test_coerce_types_and_yaml_on():

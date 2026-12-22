@@ -1,5 +1,6 @@
 """Build the llama-server command line for the native, docker or podman runner."""
 
+import os
 import shutil
 import subprocess
 
@@ -43,6 +44,7 @@ def command(cfg: Config, model: Model, runner: str | None = None, port: int | No
         f"--pull={pull}",
         "-v", f"{s.models_dir}:{s.container_models_dir}",
         *s.gpu_args.get(runner, []),
+        *(["-e", "LLAMA_API_KEY"] if os.environ.get("LLAMA_API_KEY") else []),  # value from the env, not argv
         s.image,
         "-m", container_path(model.file),
         "--host", "0.0.0.0", "--port", str(port),
